@@ -1,0 +1,30 @@
+# secrets / credentials
+.api_keys.json
+.bot_token
+.gemini_key
+.gemini_keys
+.elevenlabs_key
+.youtube_client.json
+.youtube_token.json
+.tiktok_client.json
+.tiktok_token.json
+
+# runtime state
+.bot_queue.json
+.bot_settings.json
+.gemini_usage.json
+__pycache__/
+*.pyc
+.venv/
+recap_out/
+
+# big binaries / third-party tools and models
+tools/rembg_venv/
+tools/resrgan/
+tools/*.onnx
+tools/*.zip
+*.exe
+music/*.mp3
+
+# third-party product notes (not part of this project)
+RecapMaster-*.md
