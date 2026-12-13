@@ -1289,11 +1289,14 @@ def split_by_silence(wav, sents, workdir, tag):
         need = 0.6 * want[i] - (edges[i + 1] - edges[i])
         nb = [k for k in (i - 1, i + 1) if 0 <= k < n]
         k = max(nb, key=lambda k: (edges[k + 1] - edges[k]) - want[k], default=None)
-        if k is None or (edges[k + 1] - edges[k]) - want[k] < need:
-            break
-        edges[i if k < i else i + 1] += -need if k < i else need
-        widened.append(i)
-        log(f"sentence {i} had {100 * had:.0f}% of the time its text needs - widened from the neighbour")
+        spare = (edges[k + 1] - edges[k]) - want[k] if k is not None else 0.0
+        widened.append(i)                 # attempted: do not consider it again, even if it cannot be fixed
+        if k is None or spare <= 0.05:
+            continue                      # no neighbour can lend: leave this one, try the next
+        take = min(need, spare)
+        edges[i if k < i else i + 1] += -take if k < i else take
+        log(f"sentence {i} had {100 * had:.0f}% of the time its text needs - "
+            f"widened to {100 * (edges[i + 1] - edges[i]) / max(want[i], 0.01):.0f}% from the neighbour")
     trim = ("silenceremove=start_periods=1:start_threshold=-45dB,areverse,"
             "silenceremove=start_periods=1:start_threshold=-45dB,areverse")
     outs = []
