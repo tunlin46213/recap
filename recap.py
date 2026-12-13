@@ -680,6 +680,30 @@ def _gemini_text_one(prompt, workdir, tag, model, json_out, temperature, key):
         log(f"Gemini text error HTTP {code}: {txt[:200]}"); return None
     return None
 
+def length_guard(parts, budgets, n, workdir, tag, over_by=1.3):
+    """Shorten parts that run past their scene. Called again after the edit passes, which rewrite
+    sentences at up to 1.5x and can push a part back over its budget."""
+    over = [k for k in range(n) if len(parts[k]) > budgets[k] * over_by and len(parts[k]) > 200]
+    if not (over and gemini_key()):
+        return
+    sp = (f"Shorten each {LANG['name']} narration part to the target length. Keep the spoken style, the names, the clarity facts "
+          "(who fights whom, results, why) and the key events; drop minor detail; keep the {m:ss} time at the start of every "
+          f"sentence you keep. {LANG['end']}\n"
+          'Reply JSON only: {"parts": [{"part": <number>, "text": "<shortened>"}]}\n\n' +
+          "\n\n".join(f"### PART {k + 1} - target about {int(budgets[k] * 0.95)} characters (now {len(parts[k])})\n{parts[k]}"
+                       for k in over))
+    out = gemini_text(sp, workdir, "shorten", json_out=True, temperature=0.4)
+    try:
+        j, _ = json.JSONDecoder().raw_decode(out[out.index("{"):])
+        for x in j.get("parts", []):
+            k = int(x["part"]) - 1
+            v = spoken_fix(str(x["text"]), quiet=True)
+            if k in over and 0.4 * budgets[k] < len(v) < len(parts[k]):
+                parts[k] = v
+        log(f"{tag}: {len(over)} overlong parts shortened")
+    except Exception as e:
+        log(f"{tag} skipped ({e})")
+
 def burmese_by_paragraph(paras, story, workdir, scale=1.0, fine=""):
     """Translate each story paragraph separately with a character budget from its scene length,
     so the narration of every paragraph lines up with its own footage."""
@@ -812,25 +836,7 @@ def burmese_by_paragraph(paras, story, workdir, scale=1.0, fine=""):
         with ThreadPoolExecutor(max_workers=3) as ex:   # FreeModel: max 3 concurrent requests
             for k, v in zip(missing, ex.map(one, missing)):
                 parts[k] = v
-    over = [k for k in range(n) if len(parts[k]) > budgets[k] * 1.3 and len(parts[k]) > 200]
-    if over and gemini_key():
-        sp = (f"Shorten each {LANG['name']} narration part to the target length. Keep the spoken style, the names, the clarity facts "
-              "(who fights whom, results, why) and the key events; drop minor detail; keep the {m:ss} time at the start of every "
-              f"sentence you keep. {LANG['end']}\n"
-              'Reply JSON only: {"parts": [{"part": <number>, "text": "<shortened>"}]}\n\n' +
-              "\n\n".join(f"### PART {k + 1} - target about {int(budgets[k] * 0.95)} characters (now {len(parts[k])})\n{parts[k]}"
-                           for k in over))
-        out = gemini_text(sp, workdir, "shorten", json_out=True, temperature=0.4)
-        try:
-            j, _ = json.JSONDecoder().raw_decode(out[out.index("{"):])
-            for x in j.get("parts", []):
-                k = int(x["part"]) - 1
-                v = spoken_fix(str(x["text"]), quiet=True)
-                if k in over and 0.4 * budgets[k] < len(v) < len(parts[k]):
-                    parts[k] = v
-            log(f"length guard: {len(over)} overlong parts shortened")
-        except Exception as e:
-            log(f"length guard skipped ({e})")
+    length_guard(parts, budgets, n, workdir, "length guard")
     if humanize and os.environ.get("RECAP_POLISH", "1") != "0":
         try:
             parts = humanize.polish(parts, paras, story, workdir, sys.modules[__name__], style_txt)
@@ -846,6 +852,7 @@ def burmese_by_paragraph(paras, story, workdir, scale=1.0, fine=""):
                 parts = humanize.audit_pass(parts, paras, story, fine, workdir, sys.modules[__name__], gl, style_txt)
             except Exception as e:
                 log(f"audit pass skipped ({e})")
+    length_guard(parts, budgets, n, workdir, "length guard (after edits)", over_by=1.2)
     marked = "\n\n".join(f"[{mmss(t0)}] {re.sub(chr(10), ' ', p)}" for (t0, _, _), p in zip(paras, parts))
     got = [len(p) for p in parts]
     off = [g / b for g, b in zip(got, budgets)]
@@ -1229,7 +1236,8 @@ def split_by_silence(wav, sents, workdir, tag):
         # a sentence that ends up far shorter than its text needs leaves its subtitle flashing unreadably.
         edges = [lead] + guess + [tail]
         ratio = [(edges[i + 1] - edges[i]) / max((tail - lead) * L[i] / tot, 0.01) for i in range(n)]
-        worst = min(ratio + [1 / r for r in ratio if r])     # how far the worst sentence is off
+        # a non-positive span means Gemini's times ran backwards: treat it as the worst possible
+        worst = min([max(r, 0.0) for r in ratio] + [1 / r for r in ratio if r > 0])
         off = sum(1 for r in ratio if not 0.4 <= r <= 2.5)
         # one sentence squeezed to a third of the time its text needs is enough to make a cue unreadable
         if worst < 0.3 or off > max(1, n // 5):
