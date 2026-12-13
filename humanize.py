@@ -483,7 +483,7 @@ def editor_pass(parts, paras, story, workdir, rec, names=None, style=""):
             cand = dict(sorted(cand.items())[: int(0.5 * len(sents))])
         items = [f"id {i} | MODE edit\n  OLD: {sents[i]}\n  NEW: {c}" for i, c in sorted(cand.items())]
         items += [f"id {i} | MODE drop\n  DUP: {sents[m]}\n  OLD: {sents[i]}\n  NEW: (removed)" for i, m in sorted(drops.items())]
-        ok_edit, ok_drop = set(), set()
+        ok_edit, ok_drop, why = set(), set(), []
         for b in range(0, len(items), 24):
             try:
                 for v in _verify_edits(items[b:b + 24], keys):
@@ -492,8 +492,14 @@ def editor_pass(parts, paras, story, workdir, rec, names=None, style=""):
                         ok_drop.add(i)
                     elif i in cand and v.get("faithful") is True and not v.get("added") and not v.get("dropped"):
                         ok_edit.add(i)
+                    elif i in cand:
+                        why.append("fact added" if v.get("added") else
+                                   "fact lost" if v.get("dropped") else "not faithful")
             except Exception as e:
                 rec.log(f"editor: verification failed ({e}) - this batch reverted")
+        if why:      # most edits get rejected; say why, so a bad editor prompt is visible
+            import collections as _c
+            rec.log("editor: rejected " + ", ".join(f"{n}x {r}" for r, n in _c.Counter(why).most_common()))
         for i in ok_edit:
             k, j = flat[i]
             units[k][j] = (units[k][j][0], cand[i])

@@ -77,6 +77,26 @@ LANGS = {
            "spoken": "natural spoken English",
            "script_re": r"[A-Za-z]", "sent_re": r"(?<=[.!?])\s+", "strip": "", "clause_re": r"(?<=[,;:])\s+"},
 }
+CPS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".voice_cps.json")
+
+def record_cps(cps):
+    """Remember how fast the voice really speaks, so the next script is sized for it."""
+    try:
+        d = json.load(open(CPS_FILE))
+    except Exception:
+        d = {}
+    d.setdefault(LANG_CODE, []).append(round(cps, 2))
+    d[LANG_CODE] = d[LANG_CODE][-10:]
+    json.dump(d, open(CPS_FILE, "w"))
+
+def measured_cps(default):
+    """Median of the last runs in this language, or the table default until there is history."""
+    try:
+        v = sorted(json.load(open(CPS_FILE)).get(LANG_CODE, []))
+    except Exception:
+        v = []
+    return v[len(v) // 2] if len(v) >= 3 else default
+
 LANG_CODE = "my"            # set from --lang-out before the pipeline runs
 LANG = LANGS[LANG_CODE]
 
@@ -431,6 +451,7 @@ STYLE_RULES_MY = (
 STYLE_RULES_KM = (
     "STYLE (very important):\n"
     "- Natural SPOKEN Khmer, like talking to the audience. Avoid stiff formal or literary register.\n"
+    "- Put a space between phrases (normal Khmer practice) so a subtitle can break there.\n"
     "- Vary sentence shapes; never end two sentences in a row the same way.\n"
     "- Short-to-medium sentences (max ~25 words).\n"
     "- Output only Khmer narration: no title, headings, markdown, English or notes.\n")
@@ -559,7 +580,9 @@ RECAP_VOICE_KM = """How top Khmer movie-recap narrators talk (follow this closel
   it decides the outcome; say who orders or allows an action; use each person's title exactly as in the English (never swap
   e.g. marshal/king); introduce a character with their role at first mention.
 - Faithful: use ONLY facts in the English text. Never add objects, weapons, foods, feelings, motives or similes that are not there.
-- Write plain Khmer sentences; do not use the Burmese ။ mark."""
+- Khmer has no spaces inside a word, but writers put a space between phrases. Do that: it is what lets the
+  subtitle break lines at a phrase instead of mid-word.
+- Every sentence ends with the Khmer sign ។ (never the Burmese ။)."""
 
 RECAP_VOICE_EN = """How top English movie-recap narrators talk (follow this closely):
 - Natural spoken English, as if telling a friend an exciting story. Conversational, not essayistic.
@@ -586,13 +609,18 @@ def gemini_text(prompt, workdir, tag, model=GEMINI_TEXT_MODEL, json_out=False, t
     """Gemini text request: the preferred model first, then the other flash models, over every key,
     whenever a daily quota is used up. None when everything is exhausted."""
     keys = gemini_keys()
+    used = gemini_usage()["used"]
+    spent = lambda m, key: used.get(_kid(key), {}).get(m, 0) >= GEMINI_DAILY
     for m in [model] + [x for x in GEMINI_TEXT_FALLBACK if x != model]:
         for ki, key in enumerate(keys or [""]):
+            if key and spent(m, key):
+                continue                    # already out for today: asking again just burns time
             out = _gemini_text_one(prompt, workdir, tag, m, json_out, temperature, key)
             if out is not None:
                 if (m, ki) != (model, 0):
                     log(f"Gemini text: answered by {m} (key #{ki + 1})")
                 return out
+            used = gemini_usage()["used"]   # _gemini_text_one may have just marked this pair spent
     return None
 
 def _gemini_text_one(prompt, workdir, tag, model, json_out, temperature, key):
@@ -623,6 +651,7 @@ def _gemini_text_one(prompt, workdir, tag, model, json_out, temperature, key):
             continue
         if code in ("429", "500", "503"):
             if "PerDay" in txt:
+                gemini_count(key, model, full=True)     # remember, so the next call skips this pair
                 log(f"Gemini text: {model} daily free quota used up"); return None
             m = re.search(r"retry in ([\d.]+)s", txt)
             wait = min(float(m[1]) + 1 if m else 15 * (attempt + 1), 90)
@@ -1175,10 +1204,21 @@ def split_by_silence(wav, sents, workdir, tag):
         st, en = heard
         guess = [(min(en[i], st[i + 1]) + st[i + 1]) / 2 for i in range(n - 1)]
         shift = sum(abs(a - b) for a, b in zip(guess, exp)) / max(len(guess), 1)
-        log(f"sentence alignment ({tag}): Gemini listened to the audio (differs {shift:.1f}s on average from the length-based guess)")
-        exp, unit, bonus = guess, 1.0, 1.0
-    else:
-        log(f"sentence alignment ({tag}): Gemini could not time the audio - using the length-based guess")
+        # Gemini's timings are trusted over the length guess, so check they are self-consistent first:
+        # a sentence that ends up far shorter than its text needs leaves its subtitle flashing unreadably.
+        edges = [lead] + guess + [tail]
+        bad = sum(1 for i in range(n)
+                  if not 0.4 <= ((edges[i + 1] - edges[i]) / max((tail - lead) * L[i] / tot, 0.01)) <= 2.5)
+        if bad > max(1, n // 5):
+            log(f"sentence alignment ({tag}): Gemini's timing disagrees with the text on {bad}/{n} "
+                "sentences - using the length-based guess instead")
+            heard = None
+        else:
+            log(f"sentence alignment ({tag}): Gemini listened to the audio "
+                f"(differs {shift:.1f}s on average from the length-based guess)")
+            exp, unit, bonus = guess, 1.0, 1.0
+    if not heard:
+        log(f"sentence alignment ({tag}): using the length-based guess")
     def cost(i, j):                                    # far from expected = bad, long pause = good
         a, b = inner[j]
         return (((a + b) / 2 - exp[i]) / unit) ** 2 - bonus * (b - a)
@@ -1331,6 +1371,8 @@ def sub_chunks(sentence, maxc=70):
     return out
 
 MIN_CUE_SEC = 1.2
+MAX_CPS = 24.0        # characters per second a viewer can still read off a subtitle
+HD_CRF = 20           # YouTube re-encodes anyway; 18 only tripled the upload size
 
 def srt_time(sec):
     ms = int(round(sec * 1000))
@@ -1410,6 +1452,7 @@ def voiceover(sents, para_end, voice, rate, gap, workdir, engine="edge", female=
         cps = sum(len(x) for x in sents) / speech
         tempo = max(1.0, min(1.15, LANG["cps"] / cps))
         log(f"Gemini voice pace {cps:.1f} chars/s" + (f" -> sped up x{tempo:.2f}" if tempo > 1.01 else ""))
+        record_cps(cps)
     frames, durs, gaps, paus = [], [], [], []
     for i, p in enumerate(srcs):
         w = os.path.join(workdir, f"tts_{i:03d}.wav")
@@ -1438,7 +1481,9 @@ def voiceover(sents, para_end, voice, rate, gap, workdir, engine="edge", female=
         for s, d, g, pz in zip(sents, durs, gaps, paus):
             chunks = sub_chunks(s)
             total_len = sum(_syl(c) for c in chunks)
-            # merge any cue that would flash for < 1.2 s into its neighbour
+            # Merge a cue that would flash for < 1.2 s into its neighbour - but only while the merged
+            # cue stays readable: merging adds text without adding time, so past MAX_CPS it makes the
+            # subtitle worse than the flash it was fixing.
             while len(chunks) > 1:
                 short = [i for i, c in enumerate(chunks) if d * _syl(c) / total_len < MIN_CUE_SEC]
                 if not short:
@@ -1446,7 +1491,10 @@ def voiceover(sents, para_end, voice, rate, gap, workdir, engine="edge", female=
                 i = short[0]
                 j = i - 1 if i > 0 and (i == len(chunks) - 1 or len(chunks[i - 1]) <= len(chunks[i + 1])) else i + 1
                 a, b = sorted((i, j))
-                chunks[a:b + 1] = [chunks[a] + " " + chunks[b]]
+                merged = chunks[a] + " " + chunks[b]
+                if len(merged) / max(d * _syl(merged) / total_len, 0.01) > MAX_CPS:
+                    break
+                chunks[a:b + 1] = [merged]
             lead, vend, inner = pz
             bnd = [lead + x for x in cue_bounds(chunks, vend - lead, [q - lead for q in inner])]
             bnd[0] = max(0.0, lead - 0.12)               # appear a breath before the voice, not in the pause before it
@@ -1892,10 +1940,10 @@ def render(video, narration, total, spans, anchors, cues, out, title="", names=(
         "loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000[a]",
     ]
     master = os.path.join(os.path.dirname(out), "recap_hd.mp4") if max_mb else out
-    log(f"HD master {W}x{H}, CRF 18")
+    log(f"HD master {W}x{H}, CRF {HD_CRF}")
     run(["ffmpeg", "-y", *inputs, "-filter_complex", ";".join(graph),
          "-map", "[v]", "-map", "[a]", "-t", f"{end:.3f}", "-r", str(FPS),
-         "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-c:a", "aac", "-b:a", "192k",
+         "-c:v", "libx264", "-preset", "medium", "-crf", str(HD_CRF), "-c:a", "aac", "-b:a", "192k",
          "-pix_fmt", "yuv420p", "-movflags", "+faststart", master])
     log(f"done: {master} ({os.path.getsize(master)/1e6:.1f} MB, {end/60:.1f} min)")
     if max_mb:  # Telegram copy from the master (bots can send at most 50MB)
@@ -2009,7 +2057,10 @@ def main():
     engine = args.tts if args.tts != "auto" else ("gemini" if gemini_key() else "edge")
     if engine == "gemini" and not gemini_key():
         die("--tts gemini needs .gemini_key or GEMINI_API_KEY")
-    TTS_CHARS_PER_SEC = LANG["cps"]
+    TTS_CHARS_PER_SEC = measured_cps(LANG["cps"])
+    if abs(TTS_CHARS_PER_SEC - LANG["cps"]) > 0.5:
+        log(f"script budget uses the measured voice pace {TTS_CHARS_PER_SEC:.1f} chars/s "
+            f"(table says {LANG['cps']:.1f})")
 
     os.makedirs(args.out, exist_ok=True)
     workdir = tempfile.mkdtemp(prefix="recap_", dir=args.out)
