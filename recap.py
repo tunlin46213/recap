@@ -1273,6 +1273,25 @@ def split_by_silence(wav, sents, workdir, tag):
             picks.append(j); j = bk[i][j]
         cuts = [sum(inner[j]) / 2 for j in reversed(picks)]
     edges = [0.0] + cuts + [dur]
+    # A chosen pause can still leave one sentence far less audio than its text needs - it then reads
+    # at twice the voice's pace on screen. Give every sentence at least 60% of its share, taking the
+    # time from the longest neighbour, which has slack by definition.
+    want = [(tail - lead) * x / tot for x in L]
+    widened = []
+    for _ in range(n):
+        short = [i for i in range(n) if edges[i + 1] - edges[i] < 0.59 * want[i] and i not in widened]
+        if not short:
+            break
+        i = min(short, key=lambda k: (edges[k + 1] - edges[k]) / max(want[k], 0.01))
+        had = (edges[i + 1] - edges[i]) / max(want[i], 0.01)
+        need = 0.6 * want[i] - (edges[i + 1] - edges[i])
+        nb = [k for k in (i - 1, i + 1) if 0 <= k < n]
+        k = max(nb, key=lambda k: (edges[k + 1] - edges[k]) - want[k], default=None)
+        if k is None or (edges[k + 1] - edges[k]) - want[k] < need:
+            break
+        edges[i if k < i else i + 1] += -need if k < i else need
+        widened.append(i)
+        log(f"sentence {i} had {100 * had:.0f}% of the time its text needs - widened from the neighbour")
     trim = ("silenceremove=start_periods=1:start_threshold=-45dB,areverse,"
             "silenceremove=start_periods=1:start_threshold=-45dB,areverse")
     outs = []
