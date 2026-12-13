@@ -1458,6 +1458,24 @@ def cue_bounds(chunks, d, pauses):
             t = min(near, key=lambda p: abs(p - t))
         out.append(t); last = t
     out.append(d)
+    # Syllables set the pace of the voice, characters set the pace of reading: snapping to a pause can
+    # leave one cue with far too little time for its text. Shift boundaries to keep each under MAX_CPS.
+    need = [min(len(c) / MAX_CPS, d) for c in chunks]
+    if sum(need) <= d:
+        for _ in range(len(chunks)):
+            tight = [i for i in range(len(chunks)) if out[i + 1] - out[i] < need[i] - 1e-6]
+            if not tight:
+                break
+            i = min(tight, key=lambda k: (out[k + 1] - out[k]) - need[k])
+            short = need[i] - (out[i + 1] - out[i])
+            after = sum((out[k + 1] - out[k]) - need[k] for k in range(i + 1, len(chunks)))
+            if i + 1 < len(chunks) and after >= short:
+                out[i + 1] += short                      # push the next boundary later
+            elif i > 0:
+                out[i] -= short                          # or start this cue earlier
+            else:
+                break
+            out = sorted(out)
     return out
 
 async def _tts_all(sents, voice, styles, workdir):
