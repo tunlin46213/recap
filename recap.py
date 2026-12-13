@@ -89,6 +89,26 @@ def record_cps(cps):
     d[LANG_CODE] = d[LANG_CODE][-10:]
     json.dump(d, open(CPS_FILE, "w"))
 
+def record_overshoot(ratio):
+    """How much longer than its budget the finished script came out, so the next ask can compensate."""
+    try:
+        d = json.load(open(CPS_FILE))
+    except Exception:
+        d = {}
+    d.setdefault("over_" + LANG_CODE, []).append(round(ratio, 3))
+    d["over_" + LANG_CODE] = d["over_" + LANG_CODE][-10:]
+    json.dump(d, open(CPS_FILE, "w"))
+
+def len_ask(base):
+    """Scale the per-part ask by the overshoot the last runs actually produced."""
+    try:
+        v = sorted(json.load(open(CPS_FILE)).get("over_" + LANG_CODE, []))
+    except Exception:
+        v = []
+    if len(v) < 3:
+        return base
+    return max(0.4, min(1.0, base / v[len(v) // 2]))
+
 def measured_cps(default):
     """Median of the last runs in this language, or the table default until there is history."""
     try:
@@ -744,7 +764,7 @@ def burmese_by_paragraph(paras, story, workdir, scale=1.0, fine=""):
         blocks = []
         for k in ids:
             t0, t1, en = paras[k]
-            ask = int(budgets[k] * GEMINI_LEN_ASK)
+            ask = int(budgets[k] * len_ask(GEMINI_LEN_ASK))
             lines = timed_lines(k)
             blocks.append(
                 f"### PART {k + 1} (video {mmss(t0)}-{mmss(t1)}) — about {ask} {LANG['name']} characters "
@@ -829,6 +849,7 @@ def burmese_by_paragraph(paras, story, workdir, scale=1.0, fine=""):
     marked = "\n\n".join(f"[{mmss(t0)}] {re.sub(chr(10), ' ', p)}" for (t0, _, _), p in zip(paras, parts))
     got = [len(p) for p in parts]
     off = [g / b for g, b in zip(got, budgets)]
+    record_overshoot(sum(got) / max(sum(budgets), 1))
     log(f"script: {sum(got)} chars (budget {sum(budgets)}), per-part fit {min(off):.2f}-{max(off):.2f}x")
     return marked
 

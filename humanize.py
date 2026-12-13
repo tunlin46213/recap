@@ -443,10 +443,28 @@ def editor_pass(parts, paras, story, workdir, rec, names=None, style=""):
         r = report(sents)
         if rnd and r["top_end"] <= 0.22 and r["pototeh"] <= 0.09 and r["top_start"] <= 0.2:
             break
+        flat_s = [t for u in units for _, t in u]
+        worst_end = r["top_ends"][0][0] if r["top_ends"] else ""
+        first_word = lambda t: (t.split()[0][:4] if t.split() else "")
+        starts = {}
+        for t in flat_s:
+            starts.setdefault(first_word(t), []).append(t)
+        worst_start = max(starts, key=lambda w: len(starts[w])) if starts else ""
+        ids_end = [i for i, t in enumerate(flat_s) if _end(t) == worst_end]
+        ids_start = [i for i, t in enumerate(flat_s) if first_word(t) == worst_start]
+        ids_lint = sorted(lint(flat_s))
+        # naming the offending ids: with only the percentages the editor rewrote whatever it liked
+        # and the overused ending came out of the round higher than it went in
         diag = [f"- endings: " + ", ".join(f"…{e} {c}x ({c / r['n']:.0%})" for e, c in r["top_ends"]),
+                f"- ids ending in …{worst_end} (change most of these): {ids_end}" if len(ids_end) > 2 else "",
                 f"- ပါတော့တယ် in {r['pototeh']:.0%} of sentences", f"- {r['questions']} questions in {r['n']} sentences",
                 f"- most common opening word starts {r['top_start']:.0%} of sentences",
-                f"- sentence length avg {r['mean_len']} chars, sd {r['len_sd']} (higher sd = better rhythm)"]
+                f"- ids opening with '{worst_start}' (vary most of these): {ids_start}" if len(ids_start) > 2 else "",
+                f"- ids flagged as stiff/translated: {ids_lint}" if ids_lint else "",
+                f"- sentence length avg {r['mean_len']} chars, sd {r['len_sd']} (higher sd = better rhythm)",
+                "- SPEND YOUR EDITS ON THE IDS LISTED ABOVE FIRST; an edit elsewhere only counts if it fixes "
+                "the hook, the closing line or a real repeat."]
+        diag = [d for d in diag if d]
         body, gi = [], 0
         for k in range(len(units)):
             body.append(f"### PART {k + 1} (English source: {paras[k][2][:450]})")
