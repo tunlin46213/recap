@@ -456,10 +456,13 @@ def editor_pass(parts, paras, story, workdir, rec, names=None, style=""):
         # naming the offending ids: with only the percentages the editor rewrote whatever it liked
         # and the overused ending came out of the round higher than it went in
         diag = [f"- endings: " + ", ".join(f"…{e} {c}x ({c / r['n']:.0%})" for e, c in r["top_ends"]),
-                f"- ids ending in …{worst_end} (change most of these): {ids_end}" if len(ids_end) > 2 else "",
+                (f"- ids ending in …{worst_end} (change most of these): {ids_end}"
+                 if len(ids_end) > 2 and r["top_end"] > 0.22 else
+                 "- endings are already varied enough: do not rewrite a sentence just to change its ending"),
                 f"- ပါတော့တယ် in {r['pototeh']:.0%} of sentences", f"- {r['questions']} questions in {r['n']} sentences",
                 f"- most common opening word starts {r['top_start']:.0%} of sentences",
-                f"- ids opening with '{worst_start}' (vary most of these): {ids_start}" if len(ids_start) > 2 else "",
+                (f"- ids opening with '{worst_start}' (vary most of these): {ids_start}"
+                 if len(ids_start) > 2 and r["top_start"] > 0.2 else ""),
                 f"- ids flagged as stiff/translated: {ids_lint}" if ids_lint else "",
                 f"- sentence length avg {r['mean_len']} chars, sd {r['len_sd']} (higher sd = better rhythm)",
                 "- SPEND YOUR EDITS ON THE IDS LISTED ABOVE FIRST; an edit elsewhere only counts if it fixes "
