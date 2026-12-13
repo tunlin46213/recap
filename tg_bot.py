@@ -62,13 +62,16 @@ DEFAULTS = {"voice": "Charon", "style": "A", "music": "auto", "bg": "none", "qua
 OUT_LANGS = [("my", "🇲🇲 မြန်မာ"), ("km", "🇰🇭 ខ្មែរ"), ("en", "🇬🇧 English")]
 
 HELP = ("🎬 Recap bot\n\n"
-        "🔗 YouTube (သို့) RedNote link ကို ဒီ chat ထဲ တိုက်ရိုက် paste လုပ်ပြီး ပို့ပါ — မြန်မာ အသံ + စာတန်းပါ recap video ပြန်ပို့ပေးမယ်။\n\n"
-        "/menu – ဆက်တင် (အသံ၊ ပြောပုံ၊ music၊ quality)\n"
+        "🔗 YouTube (သို့) RedNote link ကို ဒီ chat ထဲ paste လုပ်ပြီး ပို့ပါ။\n"
+        "🌐 ဘာသာစကား (မြန်မာ / ខ្មែរ / English) နဲ့ ဆက်တင်ကို ရွေးခိုင်းပြီးမှ စပါမယ် — "
+        "အသံ + စာတန်းပါ recap video ပြန်ပို့ပေးမယ်။\n\n"
+        "/menu – ဆက်တင် (ဘာသာစကား၊ အသံ၊ ပြောပုံ၊ music၊ quality)\n"
         "/queue – စောင့်နေတဲ့ job တွေ + ဖျက်ရန်\n"
         "/cancel – လုပ်နေတဲ့ job ရပ်ရန်\n"
-        "/quota – Gemini အသံ quota ကျန်ချိန်\n"
+        "/quota – Gemini၊ Groq၊ FreeModel quota အခြေအနေ\n"
         "/publish – နောက်ဆုံး recap ကို YouTube/TikTok တင်ရန် (description အလိုအလျောက်)\n"
-        "/audio – audio-only (mp3) ဖွင့်/ပိတ်\n"
+        "/aithumb – နောက်ဆုံး recap အတွက် AI thumbnail + title ရွေးရန်\n"
+        "/bank – style bank (ဘာသာစကားအလိုက် နမူနာ)\n"
         "/status – အကျဉ်းချုပ်")
 
 def log(*a): print(time.strftime("%H:%M:%S"), *a, flush=True)
@@ -299,6 +302,9 @@ def run_job(job):
         RETRY[jid] = {k: job[k] for k in ("chat", "url", "opts", "redo") if k in job}
         log(f"job failed: {err}")
         return
+    src = next((float(m.group(1)) for l in reversed(tail)
+                for m in [re.search(r"source length: ([\d.]+) min", l)] if m), 0.0)
+    record_timing(src, mins)
     edit(chat, mid, f"✅ ပြီးပါပြီ ({mins:.1f} မိနစ်) — ပို့နေသည်…\n{url}")
     deliver(chat, outdir, dirid, o, mins)
 
@@ -339,6 +345,31 @@ def deliver(chat, outdir, dirid, o, mins):
         threading.Thread(target=lambda: (do_describe(chat, dirid), do_aithumb_options(chat, dirid)), daemon=True).start()
 
 RETRY = {}                    # failed job id -> job fields, for the retry button
+TIMING_FILE = os.path.join(HERE, ".job_timing.json")
+
+def record_timing(src_min, mins):
+    """Keep the last runs so the next queue message can promise a real number."""
+    if not src_min or mins <= 0:
+        return
+    try:
+        rows = json.load(open(TIMING_FILE))
+    except Exception:
+        rows = []
+    rows.append({"src": round(src_min, 2), "mins": round(mins, 2)})
+    json.dump(rows[-20:], open(TIMING_FILE, "w"))
+
+def eta_text(url):
+    """How long this one will take, from the measured minutes-per-source-minute of recent jobs."""
+    try:
+        rows = json.load(open(TIMING_FILE))
+        rates = sorted(r["mins"] / r["src"] for r in rows if r.get("src"))
+    except Exception:
+        rates = []
+    if len(rates) < 3:
+        return "Video အရှည်ပေါ်မူတည်ပြီး ၂–၂၀ မိနစ်ခန့် ကြာနိုင်ပါတယ်။"
+    rate = rates[len(rates) // 2]
+    return (f"ယခင် job {len(rates)} ခုအရ source ၁ မိနစ်ကို ~{rate:.1f} မိနစ် ကြာပါတယ် "
+            f"(ဥပမာ ၅ မိနစ် video ≈ {rate * 5:.0f} မိနစ်)။")
 
 def worker():
     while True:
@@ -371,6 +402,42 @@ def ask_lang(chat, url):
     rows = [[(lab, f"lang:{tok}:{code}") for code, lab in OUT_LANGS]]
     send(chat, f"🌐 ဘယ်ဘာသာစကားနဲ့ recap လုပ်မလဲ?\n{url}", kb(*rows))
 
+def bank_screen():
+    """What narration examples the script writer can imitate, per language."""
+    try:
+        import json as _j
+        rows = [_j.loads(l) for l in open(os.path.join(HERE, "style_bank", "bank.jsonl"), encoding="utf-8") if l.strip()]
+    except Exception as e:
+        return f"⚠️ style bank ဖတ်မရပါ: {e}"
+    out = ["📚 Style bank — ဇာတ်ညွှန်းရေးတဲ့အခါ အတုယူတဲ့ လူ့အသံ နမူနာများ\n"]
+    for code, lab in OUT_LANGS:
+        rs = [r for r in rows if r.get("lang", "my") == code]
+        chans = sorted({r["channel"] for r in rs})
+        mark = "✅" if len(chans) >= 4 else "⚠️" if chans else "❌"
+        out.append(f"{mark} {lab}: နမူနာ {len(rs)} ခု · channel {len(chans)} ခု")
+        if chans:
+            out.append("   " + ", ".join(chans))
+    out.append("\nထပ်ဖြည့်ဖို့ (terminal မှာ):\n"
+               "  .venv/bin/python build_bank.py --lang km --channel \"<name>\" <url> <url>\n"
+               "channel ၄ ခုအောက်ဆိုရင် နမူနာ ကျဉ်းမြောင်းပြီး ဇာတ်ညွှန်း တစ်ပုံစံတည်း ဖြစ်တတ်ပါတယ်။")
+    return "\n".join(out)
+
+def quota_hint():
+    """One line of warning when Gemini is nearly out: the job still runs, but on the weaker fallbacks."""
+    try:
+        r = _recap_mod()
+        keys, used, cap = r.gemini_keys(), r.gemini_usage()["used"], r.GEMINI_DAILY
+        left = lambda models: cap * len(keys) * len(models) - sum(
+            used.get(r._kid(k), {}).get(m, 0) for k in keys for m in models)
+        n = min(left(r.GEMINI_TTS_MODELS) // JOB_COST["tts"],
+                left([r.GEMINI_TEXT_MODEL] + r.GEMINI_TEXT_FALLBACK) // JOB_COST["text"])
+    except Exception:
+        return ""
+    if n >= 3:
+        return ""
+    return ("🔴 Gemini ကုန်ပြီ — အသံက edge-tts နဲ့ ထွက်မယ် (အရည်အသွေး ကျမယ်)\n\n" if n <= 0 else
+            f"⚠️ Gemini quota နည်းနေပြီ (recap ~{n} ခုစာ) — /quota ကြည့်ပါ\n\n")
+
 def setup_screen(tok):
     """Voice/style/music/quality for this one link, then start."""
     p = PENDING_LANG[tok]
@@ -382,6 +449,8 @@ def setup_screen(tok):
     styles = [(mark(o["style"] == k, lab), f"jset:{tok}:style:{k}") for k, lab in STYLES]
     music = [(mark(o["music"] != "none", "🎵 Music ဖွင့်"), f"jset:{tok}:music:auto"),
              (mark(o["music"] == "none", "🎵 ပိတ်"), f"jset:{tok}:music:none")]
+    bgrow = [(mark(o.get("bg", "none") == "none", "🔇 မူရင်းအသံ ပိတ်"), f"jset:{tok}:bg:none"),
+             (mark(o.get("bg", "none") != "none", "🔊 မူရင်းအသံ ဖွင့်"), f"jset:{tok}:bg:auto")]
     qual = [(mark(o["quality"] == k, lab), f"jset:{tok}:quality:{k}") for k, lab in QUALITIES]
     audio = [(f"🎧 Audio-only: {'ဖွင့်' if o['audio'] else 'ပိတ်'}", f"jset:{tok}:audio:toggle")]
     text = (f"⚙️ ဒီ link အတွက် ဆက်တင်\n{url}\n\n"
@@ -389,9 +458,11 @@ def setup_screen(tok):
             f"🎙 အသံ: {o['voice']}\n"
             f"🎭 ပြောပုံ: {o['style']} ({'ပြင်းထန် recap narrator' if o['style'] == 'A' else 'နွေးထွေး ဇာတ်ပြောသူ'})\n"
             f"🎵 Music: {'ပိတ်' if o['music'] == 'none' else 'ဖွင့် (auto)'}\n"
+            f"🔊 မူရင်းနောက်ခံအသံ: {'ပိတ်' if o.get('bg', 'none') == 'none' else 'ဖွင့်'}\n"
             f"📺 Quality: {o['quality']}\n🎧 Audio-only: {'ဖွင့်' if o['audio'] else 'ပိတ်'}\n\n"
+            + quota_hint() +
             "ပြောင်းချင်တာ နှိပ်ပြီး ▶️ စတင်မယ် ကို နှိပ်ပါ။")
-    return text, kb(langs, voices, styles, music, qual, audio,
+    return text, kb(langs, voices, styles, music, bgrow, qual, audio,
                     [("▶️ စတင်မယ်", f"jgo:{tok}"), ("❌ မလုပ်တော့", f"jno:{tok}")])
 
 def add_job(chat, url, opts, redo=None, note=""):
@@ -401,7 +472,7 @@ def add_job(chat, url, opts, redo=None, note=""):
     if redo:
         job["redo"] = redo
     job["mid"] = send(chat, f"🕒 queue ထဲ ထည့်ပြီး (ရှေ့မှာ {pos} ခု){note}\n{opts_line(opts)}\n{url}"
-                            "\n\nVideo အရှည်ပေါ်မူတည်ပြီး ၂–၁၀ မိနစ်ခန့် ကြာနိုင်ပါတယ်။", cancel_kb(job))
+                            "\n\n" + eta_text(url), cancel_kb(job))
     enqueue(job)
 
 # ---------- screens ----------
@@ -451,31 +522,57 @@ def _recap_mod():
     spec.loader.exec_module(m)
     return m
 
+# Gemini requests one recap spends, measured from run logs. Used to turn raw quota into "how many more".
+JOB_COST = {"tts": 6, "text": 20, "embed": 1}
+
 def quota_screen():
+    """Every quota a recap spends, and what is actually left to spend it on."""
     from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
     try:
         r = _recap_mod()
         keys = r.gemini_keys()
         used = r.gemini_usage()["used"]
-        model, cap = r.GEMINI_TTS_MODELS[0], r.GEMINI_DAILY
+        cap = r.GEMINI_DAILY
+        import humanize as hm
     except Exception as e:
         return f"⚠️ quota ဖတ်မရပါ: {e}", kb([("⚙️ ဆက်တင်", "menu")])
-    lines, total = [], 0
-    for i, k in enumerate(keys, 1):
-        u = used.get(r._kid(k), {}).get(model, 0)
-        left = max(cap - u, 0)
-        total += left
-        lines.append(f"Key {i} …{k[-5:]}  {'▰' * left}{'▱' * (cap - left)}  {left}/{cap}")
+
+    groups = [("tts", "🎙 အသံ", r.GEMINI_TTS_MODELS),
+              ("text", "✍️ ဇာတ်ညွှန်း · title · thumbnail", [r.GEMINI_TEXT_MODEL] + r.GEMINI_TEXT_FALLBACK),
+              ("embed", "🧠 Style bank", [hm.EMBED_MODEL])]
+    bar = lambda left, total: "▰" * round(10 * left / max(total, 1)) + "▱" * (10 - round(10 * left / max(total, 1)))
+    out, jobs_left = [], []
+    for kind, head, models in groups:
+        total = cap * len(keys) * len(models)
+        spent = sum(used.get(r._kid(k), {}).get(m, 0) for k in keys for m in models)
+        left = total - spent
+        dead = sum(1 for k in keys if all(used.get(r._kid(k), {}).get(m, 0) >= cap for m in models))
+        mark = "🟢" if left > total * 0.5 else "🟡" if left > total * 0.2 else "🔴"
+        out.append(f"{mark} {head}  {bar(left, total)}  {left}/{total}"
+                   + (f"  ({dead}/{len(keys)} key ကုန်)" if dead else ""))
+        jobs_left.append(left // JOB_COST[kind])
+
+    n = min(jobs_left)
+    verdict = (f"✅ ဒီနေ့ recap ခန့်မှန်း {n} ခု ထပ်လုပ်နိုင်" if n >= 3 else
+               f"⚠️ ဒီနေ့ recap {n} ခုသာ ထပ်လုပ်နိုင်" if n else
+               "🔴 Gemini ကုန်ပြီ — အသံက edge-tts၊ စာက FreeModel နဲ့ ဆက်သွားပါမယ်")
+    tight = [h for (kind, h, _), j in zip(groups, jobs_left) if j == n]
+
     pac = ZoneInfo("America/Los_Angeles")
     now = datetime.now(pac)
     nxt = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
     mm = nxt.astimezone(ZoneInfo("Asia/Yangon"))
     secs = int((nxt - now).total_seconds())
-    text = (f"🔑 Gemini အသံ quota ({model})\n\n" + "\n".join(lines) +
-            f"\n\n✅ ဒီနေ့ ကျန်: {total}/{cap * len(keys)} ကြိမ်\n"
-            f"🔄 Reset: မြန်မာအချိန် {mm.strftime('%H:%M')} (နောက် {secs // 3600} နာရီ {secs % 3600 // 60} မိနစ်)\n"
-            "quota ကုန်ရင် edge-tts အသံနဲ့ အလိုအလျောက် ဆက်လုပ်ပါမယ်။")
+    other = [f"🎧 Groq Whisper (စာသားပြောင်း): {'✅ key ရှိ' if r.GROQ_KEY else '❌ key မရှိ'}",
+             f"🤖 FreeModel / Claude (ပြင်ဆင်မှု): {'✅ key ရှိ' if r.FM_KEY else '❌ key မရှိ'}",
+             "   (ဒီနှစ်ခုက ကျန်ရှိမှု ပြန်မပြောလို့ ရေတွက်လို့ မရပါ)"]
+    text = (f"🔑 Quota — Gemini key {len(keys)} ခု × model တစ်ခုစီ {cap} ကြိမ်\n\n"
+            + "\n".join(out)
+            + f"\n\n{verdict}" + (f"\n   ကန့်သတ်နေတာ: {', '.join(tight)}" if n < 3 else "")
+            + "\n\n" + "\n".join(other)
+            + f"\n\n🔄 Reset: မြန်မာအချိန် {mm.strftime('%H:%M')} "
+              f"(နောက် {secs // 3600} နာရီ {secs % 3600 // 60} မိနစ်)")
     return text, kb([("🔄 Refresh", "quota"), ("⚙️ ဆက်တင်", "menu")])
 
 def job_dir(dirid):
@@ -936,13 +1033,15 @@ def on_callback(cq):
             o["style"] = val
         elif key == "music" and val in ("auto", "none"):
             o["music"] = val
+        elif key == "bg" and val in ("auto", "none"):
+            o["bg"] = val
         elif key == "quality" and val in dict(QUALITIES):
             o["quality"] = val
         t, k = setup_screen(tok)
         edit(chat, mid, t, k)
     elif act == "jgo" and len(parts) == 2 and parts[1] in PENDING_LANG:
         p = PENDING_LANG.pop(parts[1])
-        s.update({k: p["opts"][k] for k in ("lang", "voice", "style", "music", "quality", "audio")})
+        s.update({k: p["opts"][k] for k in ("lang", "voice", "style", "music", "bg", "quality", "audio")})
         save_settings()                      # these become the defaults for the next link
         edit(chat, mid, f"⚙️ {opts_line(p['opts'])}\n{p['url']}")
         add_job(chat, p["url"], p["opts"])
@@ -1114,13 +1213,11 @@ def handle(msg):
             send(chat, "✏️ Description ပြင်တာ ပယ်ဖျက်ပြီး")
             return
         send(chat, cancel_job(cur["id"]) if cur else "ℹ️ လုပ်နေတဲ့ job မရှိပါ")
-    elif cmd == "/female":
-        s["voice"] = "Kore"; save_settings(); send(chat, "🎙 အမျိုးသမီးအသံ (Kore) သို့ ပြောင်းပြီး")
-    elif cmd == "/male":
-        s["voice"] = "Charon"; save_settings(); send(chat, "🎙 အမျိုးသားအသံ (Charon) သို့ ပြောင်းပြီး")
     elif cmd == "/audio":
         s["audio"] = not s["audio"]; save_settings()
         send(chat, "🔊 audio-only: " + ("ON (mp3 + srt)" if s["audio"] else "OFF (video)"))
+    elif cmd == "/bank":
+        send(chat, bank_screen())
     elif cmd == "/status":
         cur = STATE["current"]
         send(chat, "\n".join([opts_line(s), f"▶️ running: {cur['url'] if cur else '—'}",
@@ -1135,12 +1232,16 @@ def handle(msg):
         if urls:
             for u in urls:
                 ask_lang(chat, u)
+        elif cmd:
+            send(chat, f"❓ {cmd} ဆိုတဲ့ command မရှိပါ။\n\n" + HELP)
         else:
             send(chat, "❌ YouTube (သို့) RedNote link တစ်ခု ပို့ပေးပါ။\n\n" + HELP)
 
-COMMANDS = [("publish", "နောက်ဆုံး recap ကို YouTube/TikTok တင်"), ("aithumb", "နောက်ဆုံး recap အတွက် AI Thumbnail"), ("menu", "ဆက်တင် (အသံ၊ ပြောပုံ၊ music၊ quality)"), ("queue", "queue ကြည့်/ဖျက်"),
-            ("cancel", "လုပ်နေတဲ့ job ရပ်"), ("quota", "Gemini အသံ quota"),
-            ("audio", "audio-only ဖွင့်/ပိတ်"), ("status", "အကျဉ်းချုပ်"), ("help", "အကူအညီ")]
+# Telegram clips a command description after one line: keep every one short
+COMMANDS = [("publish", "YouTube/TikTok တင်"), ("aithumb", "AI Thumbnail ထုတ်"),
+            ("menu", "ဆက်တင် ပြောင်း"), ("queue", "Queue ကြည့်/ဖျက်"),
+            ("cancel", "Job ရပ်"), ("quota", "Quota အခြေအနေ"),
+            ("bank", "Style bank အခြေအနေ"), ("status", "အကျဉ်းချုပ်"), ("help", "အကူအညီ")]
 
 def main():
     me = api("getMe")

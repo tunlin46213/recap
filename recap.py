@@ -354,6 +354,7 @@ def watch_story(video, lang, transcript, workdir):
                     body, {"Content-Type": "application/json"})
                 try:
                     j = json.load(urllib.request.urlopen(req, timeout=420))
+                    gemini_count(key, model)
                     txt = "".join(p.get("text", "") for p in j["candidates"][0]["content"]["parts"] if not p.get("thought")).strip()
                     if len(txt) > 500 and len(MARK_RE.findall(txt)) >= 3:
                         return txt, model

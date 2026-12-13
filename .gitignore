@@ -31,3 +31,4 @@ RecapMaster-*.md
 
 # downloaded source footage (large)
 sources/
+.job_timing.json

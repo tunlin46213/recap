@@ -53,6 +53,14 @@ def _post(url, body, timeout=120):
     req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
     return json.load(urllib.request.urlopen(req, timeout=timeout))
 
+def _count(key, model):
+    """Record the call against the daily per-key quota recap.py tracks, so /quota is not a lie."""
+    try:
+        import recap
+        recap.gemini_count(key, model)
+    except Exception:
+        pass
+
 def gemini_json(prompt, keys, models, temperature=0.3):
     last = ""
     for model in models:
@@ -62,6 +70,7 @@ def gemini_json(prompt, keys, models, temperature=0.3):
                           {"contents": [{"parts": [{"text": prompt}]}],
                            "generationConfig": {"temperature": temperature, "maxOutputTokens": 16000,
                                                 "responseMimeType": "application/json"}}, 180)
+                _count(key, model)
                 txt = "".join(p.get("text", "") for p in j["candidates"][0]["content"]["parts"] if not p.get("thought"))
                 return json.JSONDecoder().raw_decode(txt[min(i for i in (txt.find("{"), txt.find("[")) if i >= 0):])[0]
             except urllib.error.HTTPError as e:
@@ -113,6 +122,7 @@ def _embed(texts, keys):
             j = _post(f"https://generativelanguage.googleapis.com/v1beta/models/{EMBED_MODEL}:batchEmbedContents?key={key}",
                       {"requests": [{"model": f"models/{EMBED_MODEL}", "taskType": "SEMANTIC_SIMILARITY",
                                      "content": {"parts": [{"text": t[:2000]}]}} for t in texts]}, 90)
+            _count(key, EMBED_MODEL)
             return [e["values"] for e in j["embeddings"]]
         except Exception:
             continue

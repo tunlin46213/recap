@@ -12,7 +12,8 @@ import recap
 from recap import log, fm_chat, gemini_keys
 
 TOP = 5  # 2 loglines (market-proven) + 3 punchy
-GEMINI_MODELS = ["gemini-flash-latest", "gemini-3.8-flash"]
+GEMINI_MODELS = ["gemini-flash-latest", "gemini-3.8-flash", "gemini-3.5-flash",
+                 "gemini-3-flash-preview", "gemini-2.5-flash"]
 A_NAME, B_NAME = "Claude Haiku 5.5", "Gemini Flash"
 
 RULES = (
@@ -29,6 +30,10 @@ RULES = (
     "story states that exact relationship; otherwise say 'ကလေးမလေး', 'ကောင်လေး', 'မိန်းကလေး', 'အဘိုးကြီး' etc.\n"
     "STYLE PUNCH: very short and sharp, max 14 chars per line (2-3 words): a shock claim, a forbidden choice, a bold "
     "dialogue line, a threat or a countdown. Line 2 is the punch (gold).\n"
+    "- MEANING (hard rule): the two lines together must state ONE specific thing a stranger can picture - who, and what "
+    "happens to them. A reader who never saw the film must understand what is being promised. Banned: content-free "
+    "teases that promise nothing ('ဆန်းတာကြည့်ချင်လား', 'ဘာဖြစ်မလဲ ထင်လဲ', 'မယုံရင် ကြည့်'), and a line that is only an "
+    "object or a body part with no consequence ('အဘိုးကြီးရဲ့ အပြာတုတ်'). Name the stake, not the curiosity.\n"
     "For both: never split one phrase across the two lines.\n"
     "- It must sound like NATURAL SPOKEN Burmese that a real Myanmar teen or adult says or types on Facebook/TikTok "
     "- never translated-sounding, never textbook or literary Burmese, no odd verbs (e.g. do not use စား for 'kill'). "
@@ -71,6 +76,7 @@ def gemini_chat(prompt, temperature=0.8, max_tokens=12000, models=None):
                 body, {"Content-Type": "application/json"})
             try:
                 j = json.load(urllib.request.urlopen(req, timeout=120))
+                recap.gemini_count(key, model)
                 return "".join(p.get("text", "") for p in j["candidates"][0]["content"]["parts"])
             except urllib.error.HTTPError as e:
                 last = f"{model} HTTP {e.code}"
@@ -114,6 +120,7 @@ def debate(script, story_en, title, names, workdir, out_path=None):
            f"\nWeak current title (do not reuse): {title}\n\nBurmese recap script:\n{script[:4500]}\n\n"
            f"English retelling (accurate plot, may contain names):\n{story_en[:3500]}\n")
     who = {"A": "Claude Haiku 5.5", "B": B_NAME}
+    answered = {"A": 0, "B": 0}
     log: list = []
     def say(s):
         log.append(s.replace('Claude Haiku 5.5', A_NAME))
@@ -133,6 +140,7 @@ def debate(script, story_en, title, names, workdir, out_path=None):
             props[m] = []
             say(f"[round 1] {who[m]} failed: {e}")
     for m in "AB":
+        answered[m] += bool(props[m])
         say(f"[round 1] {who[m]} proposes:\n  " + "\n  ".join(props[m]))
     pool = [c for m in "AB" for c in props[m] if _fits(c)]
     if not pool:
@@ -156,6 +164,7 @@ def debate(script, story_en, title, names, workdir, out_path=None):
             j = f.result()
             crit[m] = j.get("critique", "")
             revised[m] = [c.strip().strip('"“”') for c in j["headlines"] if isinstance(c, str) and _fits(c)]
+            answered[m] += 1
             say(f"[round 2] {who[m]} critique: {crit[m]}\n  rewrites:\n  " + "\n  ".join(revised[m]))
         except Exception as e:
             revised[m] = []
@@ -170,10 +179,13 @@ def debate(script, story_en, title, names, workdir, out_path=None):
           '"natural" 1-10 (would a real person say/type this in everyday spoken Burmese? 10 = totally natural, '
           '<=6 = translated/odd/unidiomatic word choice or phrase broken across lines), '
           '"evidence" (quote or paraphrase in <=10 English words the exact story event this headline refers to; write "none" if there is no such event or the headline would mislead about what happens), "grounded" true/false (true ONLY if the evidence is a real event of this story, the headline does not misrepresent it, the ending is not revealed, and any relationship word (daughter, son, sister, wife...) is a relationship the story really states), '
+          '"meaning" 1-10 (can a stranger who never saw the film picture ONE specific thing from these two lines - '
+          'who it is and what happens? 10 = fully clear, <=6 = vague tease, a bare object, or words that only make sense '
+          'if you already saw the film), '
           '"hook" 1-10 (does it make a stranger NEED to watch within 2 seconds?), '
           f'"angle" one of {ANGLES} (use logline for STYLE LOGLINE headlines). Be harsh, use the full range. Reply JSON only: '
-          '{"audit": [{"i": 0, "natural": n, "evidence": "...", "grounded": true, "hook": n, "angle": "..."}, ...]}')
-    rec = [{"nat": [], "hook": [], "ok": []} for _ in short]
+          '{"audit": [{"i": 0, "natural": n, "evidence": "...", "grounded": true, "meaning": n, "hook": n, "angle": "..."}, ...]}')
+    rec = [{"nat": [], "hook": [], "mean": [], "ok": []} for _ in short]
     angle = [""] * len(short)
     with ThreadPoolExecutor(2) as ex:
         futs = {m: ex.submit(lambda mm: _json(_ask(mm, p3, workdir, f"hl_r3{mm}", 0.0)), m) for m in "AB"}
@@ -184,22 +196,30 @@ def debate(script, story_en, title, names, workdir, out_path=None):
                 i = int(r["i"])
                 if 0 <= i < len(short):
                     rec[i]["nat"].append(float(r["natural"])); rec[i]["hook"].append(float(r["hook"]))
+                    rec[i]["mean"].append(float(r.get("meaning", r["natural"])))
                     rec[i]["ok"].append(bool(r["grounded"]) and str(r.get("evidence", "none")).strip().lower() not in ("", "none"))
                     if not angle[i] or m == "B":
                         angle[i] = str(r.get("angle", ""))
-            say(f"[round 3] {who[m]} audit: " + ", ".join(f"{r['i']}=n{r['natural']}/h{r['hook']}/{'ok' if r['grounded'] else 'NO'}" for r in rows))
+            answered[m] += 1
+            say(f"[round 3] {who[m]} audit: " + ", ".join(
+                f"{r['i']}=n{r['natural']}/m{r.get('meaning', '-')}/h{r['hook']}/{'ok' if r['grounded'] else 'NO'}" for r in rows))
         except Exception as e:
             say(f"[round 3] {who[m]} failed: {e}")
+    MEANING_FLOOR = 7                                  # below this the viewer cannot tell what is promised
     def passes(r, nat_min):
-        return bool(r["nat"]) and min(r["nat"]) >= nat_min and all(r["ok"])
-    score = [(sum(r["hook"]) / max(len(r["hook"]), 1)) + (min(r["nat"]) if r["nat"] else 0) * 0.5 for r in rec]
+        return (bool(r["nat"]) and min(r["nat"]) >= nat_min and all(r["ok"])
+                and (not r["mean"] or min(r["mean"]) >= MEANING_FLOOR))
+    score = [(sum(r["hook"]) / max(len(r["hook"]), 1)) + (min(r["nat"]) if r["nat"] else 0) * 0.5
+             + (min(r["mean"]) if r["mean"] else 0) * 0.5 for r in rec]
     good = []
     for nat_min in (8, 7, 6):                          # relax only if too few survive
         good = [i for i in range(len(short)) if passes(rec[i], nat_min)]
         if len(good) >= 3:
             break
-    if len(good) < 3:                                  # top up with the best grounded ones, then anything
-        rest = sorted((i for i in range(len(short)) if i not in good), key=lambda i: (all(rec[i]["ok"]), score[i]), reverse=True)
+    if len(good) < 3:                                  # top up, but never with one nobody can picture
+        rest = [i for i in range(len(short)) if i not in good
+                and (not rec[i]["mean"] or min(rec[i]["mean"]) >= MEANING_FLOOR)]
+        rest.sort(key=lambda i: (all(rec[i]["ok"]), score[i]), reverse=True)
         good += rest[:3 - len(good)]
     order = sorted(good, key=lambda i: -score[i])
     if len(order) > 3:                                 # one model pass merges headlines that tell the same idea
@@ -242,6 +262,13 @@ def debate(script, story_en, title, names, workdir, out_path=None):
     ranked.sort(key=lambda i: -score[i])
     tot = score
     say("[result] " + " ; ".join(f"{short[i]} ({tot[i]:.1f}, {angle[i]})" for i in ranked))
+    silent = [who[m] for m in "AB" if not answered[m]]
+    if silent:
+        # the whole point is two models checking each other; say so when only one of them showed up
+        warn = (f"only {who['B' if silent[0] == who['A'] else 'A']} wrote and audited these headlines - "
+                f"{silent[0]} never answered (quota), so nothing cross-checked them")
+        recap.log("headline: " + warn)
+        say("[warning] " + warn)
     if out_path:
         open(out_path, "w", encoding="utf-8").write("\n\n".join(log) + "\n")
     recap.log("headline debate -> " + " ; ".join(short[i] for i in ranked) + "  [" + ", ".join(f"{i}={t:g}" for i, t in enumerate(tot)) + "]")
