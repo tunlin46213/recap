@@ -1276,7 +1276,9 @@ def split_by_silence(wav, sents, workdir, tag):
     # A chosen pause can still leave one sentence far less audio than its text needs - it then reads
     # at twice the voice's pace on screen. Give every sentence at least 60% of its share, taking the
     # time from the longest neighbour, which has slack by definition.
-    want = [(tail - lead) * x / tot for x in L]
+    # characters, not syllables: what we are protecting is how fast the subtitle has to be read
+    C = [max(len(x), 1) for x in sents]
+    want = [(tail - lead) * x / sum(C) for x in C]
     widened = []
     for _ in range(n):
         short = [i for i in range(n) if edges[i + 1] - edges[i] < 0.59 * want[i] and i not in widened]
@@ -1460,22 +1462,31 @@ def cue_bounds(chunks, d, pauses):
     out.append(d)
     # Syllables set the pace of the voice, characters set the pace of reading: snapping to a pause can
     # leave one cue with far too little time for its text. Shift boundaries to keep each under MAX_CPS.
-    need = [min(len(c) / MAX_CPS, d) for c in chunks]
-    if sum(need) <= d:
-        for _ in range(len(chunks)):
-            tight = [i for i in range(len(chunks)) if out[i + 1] - out[i] < need[i] - 1e-6]
-            if not tight:
-                break
-            i = min(tight, key=lambda k: (out[k + 1] - out[k]) - need[k])
-            short = need[i] - (out[i + 1] - out[i])
-            after = sum((out[k + 1] - out[k]) - need[k] for k in range(i + 1, len(chunks)))
-            if i + 1 < len(chunks) and after >= short:
-                out[i + 1] += short                      # push the next boundary later
-            elif i > 0:
-                out[i] -= short                          # or start this cue earlier
-            else:
-                break
-            out = sorted(out)
+    need = [len(c) / MAX_CPS for c in chunks]
+    if sum(need) > d:
+        # the sentence is spoken faster than anyone reads: at least give every cue the same
+        # characters-per-second instead of leaving one of them three times worse than the rest
+        cl = [len(c) for c in chunks] or [1]
+        acc, cum = [0.0], 0
+        for x in cl[:-1]:
+            cum += x
+            acc.append(d * cum / sum(cl))
+        acc.append(d)
+        return acc
+    for _ in range(len(chunks)):
+        tight = [i for i in range(len(chunks)) if out[i + 1] - out[i] < need[i] - 1e-6]
+        if not tight:
+            break
+        i = min(tight, key=lambda k: (out[k + 1] - out[k]) - need[k])
+        short = need[i] - (out[i + 1] - out[i])
+        after = sum((out[k + 1] - out[k]) - need[k] for k in range(i + 1, len(chunks)))
+        if i + 1 < len(chunks) and after >= short:
+            out[i + 1] += short                      # push the next boundary later
+        elif i > 0:
+            out[i] -= short                          # or start this cue earlier
+        else:
+            break
+        out = sorted(out)
     return out
 
 async def _tts_all(sents, voice, styles, workdir):
