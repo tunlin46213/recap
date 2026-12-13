@@ -644,9 +644,8 @@ def burmese_by_paragraph(paras, story, workdir, scale=1.0, fine=""):
     try:
         import humanize
         humanize.set_lang(LANG_CODE, LANG["name"], LANG["spoken"], LANG["end"])
-        # the style bank holds Burmese narration excerpts: useless as examples for another language
-        style_txt = humanize.style_block(story, gemini_keys()) if LANG_CODE == "my" else ""
-        log(f"human style bank: {'examples loaded' if style_txt else 'not used for ' + LANG['name']}")
+        style_txt = humanize.style_block(story, gemini_keys())
+        log(f"human style bank: {'examples loaded' if style_txt else 'no ' + LANG['name'] + ' examples yet'}")
     except Exception as e:
         humanize, style_txt = None, ""
         log(f"human style bank unavailable ({e})")

@@ -12,12 +12,14 @@ import argparse, collections, json, os, re, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+_argv = sys.argv[1:]
 sys.argv = [sys.argv[0]]                      # recap.py parses argv at import time
 import recap                                   # noqa: E402
 
 BANK = os.path.join(HERE, "style_bank", "bank.jsonl")
 EMB = os.path.join(HERE, "style_bank", "emb.json")
 HOOK_CHARS, BODY_CHARS, MIN_CHARS = 1500, 1500, 300
+WINDOW = 260          # seconds of audio transcribed per excerpt: ~3500 chars, far more than we keep
 
 
 def rows():
@@ -32,8 +34,28 @@ def video_id(url):
     return m.group(1) if m else re.sub(r"\W+", "", url)[-11:]
 
 
-def transcribe_url(url, workdir):
-    """Download the audio of one video and return its transcript text."""
+def captions(url, lang, workdir):
+    """The channel's own narration as text, from YouTube's captions (manual first, then auto).
+    Whisper mis-transcribes Khmer badly, and captions are exact for every language, so try these first."""
+    base = os.path.join(workdir, "sub")
+    subprocess.run([os.path.join(HERE, ".venv", "bin", "yt-dlp"), "--no-warnings", "--skip-download",
+                    "--write-subs", "--write-auto-subs", "--sub-lang", lang, "--sub-format", "vtt",
+                    "-o", base, url], capture_output=True, text=True)
+    got = [f for f in os.listdir(workdir) if f.endswith(".vtt")]
+    if not got:
+        return []
+    out, seen = [], ""
+    for raw in open(os.path.join(workdir, got[0]), encoding="utf-8"):
+        line = re.sub(r"<[^>]+>", "", raw).strip()
+        if not line or "-->" in line or line.startswith(("WEBVTT", "Kind:", "Language:")) or line.isdigit():
+            continue
+        if line != seen:                      # rolling auto-captions repeat the previous line
+            out.append(line)
+            seen = line
+    return out
+
+def fetch_audio(url, workdir):
+    """Download one video's audio as 16 kHz mono mp3. Returns (path, duration) or ("", 0)."""
     out = os.path.join(workdir, "a.%(ext)s")
     r = subprocess.run([os.path.join(HERE, ".venv", "bin", "yt-dlp"), "--no-playlist", "-f", "bestaudio",
                         "-x", "--audio-format", "mp3", "--audio-quality", "9",
@@ -42,9 +64,19 @@ def transcribe_url(url, workdir):
     got = [f for f in os.listdir(workdir) if f.endswith(".mp3")]
     if r.returncode != 0 or not got:
         print(f"  download failed: {(r.stderr or '')[-200:]}")
+        return "", 0
+    path = os.path.join(workdir, got[0])
+    return path, recap.media_info(path)["dur"]
+
+def transcribe_window(audio, start, workdir, tag):
+    """Transcribe WINDOW seconds from `start`: enough for one excerpt, a fraction of the whole video."""
+    cut = os.path.join(workdir, f"w{tag}.mp3")
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{start:.0f}", "-t", str(WINDOW),
+                    "-i", audio, "-c", "copy", cut], capture_output=True)
+    if not os.path.exists(cut):
         return ""
-    timed, _ = recap.transcribe(os.path.join(workdir, got[0]), "")
-    return recap.MARK_RE.sub("", timed).strip()
+    data = recap._groq_call(cut, "")
+    return (data or {}).get("text", "").strip()
 
 
 def gist_and_genre(text, lang_name):
@@ -68,17 +100,26 @@ def add(url, channel, lang, lang_name, have):
         print(f"  {vid}: already in the bank, skipped")
         return []
     with tempfile.TemporaryDirectory(prefix="bank_") as wd:
-        text = transcribe_url(url, wd)
-    if len(text) < MIN_CHARS * 2:
-        print(f"  {vid}: transcript too short ({len(text)} chars), skipped")
-        return []
-    mid = max(len(text) // 2 - BODY_CHARS // 2, HOOK_CHARS)
-    cuts = [("hook", text[:HOOK_CHARS]), ("body", text[mid:mid + BODY_CHARS])]
-    gist, genre = gist_and_genre(text, lang_name)
+        lines = captions(url, lang, wd)
+        if lines:
+            text = " ".join(lines)
+            mid = max(len(text) // 2 - BODY_CHARS // 2, HOOK_CHARS)
+            hook, body = text[:HOOK_CHARS], text[mid:mid + BODY_CHARS]
+            dur = 0.0
+            print(f"  captions: {len(text)} chars")
+        else:
+            audio, dur = fetch_audio(url, wd)
+            if not audio:
+                return []
+            print("  no captions — transcribing the audio instead")
+            hook = transcribe_window(audio, 0, wd, "h")
+            body = transcribe_window(audio, max(dur / 2 - WINDOW / 2, WINDOW), wd, "b") if dur > WINDOW * 2.5 else ""
+        gist, genre = gist_and_genre(hook + "\n" + body, lang_name)
+    cuts = [("hook", hook[:HOOK_CHARS]), ("body", body[:BODY_CHARS])]
     new = [{"vid": vid, "channel": channel, "kind": k, "genre": genre, "gist": gist,
             "lang": lang, "text": t.strip()}
            for k, t in cuts if len(t.strip()) >= MIN_CHARS]
-    print(f"  {vid}: +{len(new)} excerpt(s), {len(text)} chars transcribed, genre={genre or '?'}")
+    print(f"  {vid}: +{len(new)} excerpt(s), genre={genre or '?'}")
     return new
 
 
@@ -88,7 +129,7 @@ def main():
     ap.add_argument("--lang", default="my", choices=sorted(recap.LANGS), help="language of the narration")
     ap.add_argument("--channel", default="", help="channel name (kept so one channel cannot dominate the examples)")
     ap.add_argument("--list", action="store_true", help="show what the bank holds and exit")
-    a = ap.parse_args()
+    a = ap.parse_args(_argv)
 
     have = rows()
     if a.list or not a.urls:
