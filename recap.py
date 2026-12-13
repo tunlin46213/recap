@@ -1207,11 +1207,13 @@ def split_by_silence(wav, sents, workdir, tag):
         # Gemini's timings are trusted over the length guess, so check they are self-consistent first:
         # a sentence that ends up far shorter than its text needs leaves its subtitle flashing unreadably.
         edges = [lead] + guess + [tail]
-        bad = sum(1 for i in range(n)
-                  if not 0.4 <= ((edges[i + 1] - edges[i]) / max((tail - lead) * L[i] / tot, 0.01)) <= 2.5)
-        if bad > max(1, n // 5):
-            log(f"sentence alignment ({tag}): Gemini's timing disagrees with the text on {bad}/{n} "
-                "sentences - using the length-based guess instead")
+        ratio = [(edges[i + 1] - edges[i]) / max((tail - lead) * L[i] / tot, 0.01) for i in range(n)]
+        worst = min(ratio + [1 / r for r in ratio if r])     # how far the worst sentence is off
+        off = sum(1 for r in ratio if not 0.4 <= r <= 2.5)
+        # one sentence squeezed to a third of the time its text needs is enough to make a cue unreadable
+        if worst < 0.3 or off > max(1, n // 5):
+            log(f"sentence alignment ({tag}): Gemini's timing disagrees with the text "
+                f"({off}/{n} sentences off, worst {worst:.2f}x) - using the length-based guess instead")
             heard = None
         else:
             log(f"sentence alignment ({tag}): Gemini listened to the audio "
