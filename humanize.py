@@ -85,7 +85,10 @@ def claude_json(prompt, rec, workdir, tag):
     if CLAUDE_DOWN:
         return None
     try:
-        out = rec.fm_chat([{"role": "user", "content": prompt}], workdir, tag, max_tokens=6000, temperature=0.5, max_rounds=1)
+        # a whole-script editor reply carries 8-15 rewritten sentences; 6000 tokens truncated it
+        # every round, so Claude's answer was unparseable and Gemini did the work anyway
+        out = rec.fm_chat([{"role": "user", "content": prompt}], workdir, tag, max_tokens=12000,
+                          temperature=0.5, max_rounds=2)
         return json.JSONDecoder().raw_decode(out[min(i for i in (out.find("{"), out.find("[")) if i >= 0):])[0]
     except SystemExit as e:
         CLAUDE_DOWN = True
@@ -529,6 +532,7 @@ def editor_pass(parts, paras, story, workdir, rec, names=None, style=""):
         if why:      # most edits get rejected; say why, so a bad editor prompt is visible
             import collections as _c
             rec.log("editor: rejected " + ", ".join(f"{n}x {r}" for r, n in _c.Counter(why).most_common()))
+        snapshot = [list(u) for u in units]
         for i in ok_edit:
             k, j = flat[i]
             units[k][j] = (units[k][j][0], cand[i])
@@ -536,6 +540,15 @@ def editor_pass(parts, paras, story, workdir, rec, names=None, style=""):
             k, j = flat[i]
             if len(units[k]) > 1:
                 del units[k][j]
+        # The edits are faithful, but a round can still leave the craft metrics worse than it found
+        # them - most often by pushing an already-varied ending back over target. Measure and undo.
+        got = report([t for u in units for _, t in u])
+        spoilt = [m for m in ("top_end", "pototeh", "top_start")
+                  if got[m] > r[m] + 0.02 and got[m] > {"top_end": 0.22, "pototeh": 0.09, "top_start": 0.2}[m]]
+        if spoilt:
+            units = snapshot
+            rec.log(f"editor round {rnd + 1} ({who}): rolled back - it made {', '.join(spoilt)} worse")
+            continue
         total_edits += len(ok_edit); total_drops += len(ok_drop)
         WRITERS[who] += len(ok_edit)
         rec.log(f"editor round {rnd + 1} ({who}): {len(cand)} edits proposed, {len(ok_edit)} verified; {len(drops)} repeats found, {len(ok_drop)} dropped")
