@@ -6,6 +6,9 @@ usage:
   publish.py auth youtube|tiktok                one-time browser login (needs .youtube_client.json / .tiktok_client.json)
   publish.py upload youtube|tiktok JOBDIR --privacy private|unlisted|public
   publish.py status                             which platforms are connected
+  publish.py risk JOBDIR                        pre-upload copyright risk estimate (heuristic, not a Content ID test)
+  publish.py public JOBDIR                      make the last YouTube upload public (only if check finds no problem)
+  publish.py check JOBDIR                       ask YouTube about the last uploaded video (rejected / blocked?)
 
 Setup files (never committed anywhere, chmod 600):
   .youtube_client.json   OAuth client JSON of type "Desktop app" (Google Cloud console -> YouTube Data API v3)
@@ -20,8 +23,19 @@ YT_CLIENT, YT_TOKEN = (os.path.join(HERE, f) for f in (".youtube_client.json", "
 TT_CLIENT, TT_TOKEN = (os.path.join(HERE, f) for f in (".tiktok_client.json", ".tiktok_token.json"))
 TT_PORT = 8765                                  # register http://localhost:8765/callback as the TikTok redirect URI
 PLATFORMS = {"youtube": "YouTube", "tiktok": "TikTok"}
-BASE_TAGS = ["#Recap", "#MovieRecap", "#မြန်မာဇာတ်လမ်းအကျဉ်း", "#ရုပ်ရှင်ဇာတ်လမ်း"]
-CTA = "👍 Like · 🔔 Subscribe လုပ်ထားခဲ့ပါဦး — ဇာတ်လမ်းအသစ်တွေ ဆက်တိုက်လာမယ်။"
+LANG_EXTRAS = {
+    "my": {"tags": ["#မြန်မာဇာတ်လမ်းအကျဉ်း", "#ရုပ်ရှင်ဇာတ်လမ်း"],
+           "cta": "👍 Like · 🔔 Subscribe လုပ်ထားခဲ့ပါဦး — ဇာတ်လမ်းအသစ်တွေ ဆက်တိုက်လာမယ်။"},
+    "km": {"tags": ["#សង្ខេបរឿង", "#រឿងភាគ"],
+           "cta": "👍 Like · 🔔 Subscribe ទុក — រឿងថ្មីៗនឹងមកបន្ត។"},
+    "en": {"tags": ["#MovieSummary", "#FilmExplained"],
+           "cta": "👍 Like · 🔔 Subscribe for more recaps."},
+}
+
+def job_lang(d):
+    """Language code the recap was made in (recap.py writes lang.txt); older jobs are Burmese."""
+    code = _read(d, "lang.txt").strip()
+    return code if code in LANG_EXTRAS else "my"
 
 def say(msg): print(msg, flush=True)
 def fail(msg): print(f"ERROR: {msg}", file=sys.stderr, flush=True); sys.exit(1)
@@ -58,9 +72,12 @@ def _read(d, name, n=None):
     except Exception:
         return ""
 
-def assemble(info):
-    tags = " ".join(list(dict.fromkeys(info.get("hashtags", []) + BASE_TAGS))[:8])
-    parts = [info.get("hook", ""), info.get("summary", ""), CTA, tags, info.get("credit", "")]
+def base_tags(code):
+    return ["#Recap", "#MovieRecap"] + LANG_EXTRAS[code]["tags"]
+
+def assemble(info, code="my"):
+    tags = " ".join(list(dict.fromkeys(info.get("hashtags", []) + base_tags(code)))[:8])
+    parts = [info.get("hook", ""), info.get("summary", ""), LANG_EXTRAS[code]["cta"], tags, info.get("credit", "")]
     return "\n\n".join(p.strip() for p in parts if p and p.strip())
 
 def music_credit(d):
@@ -71,8 +88,8 @@ def music_credit(d):
     return "🎵 " + t + ("\nLicensed under Creative Commons: By Attribution 4.0\nhttp://creativecommons.org/licenses/by/4.0/"
                        if "MacLeod" in t else "")
 
-def tiktok_caption(info):
-    tags = " ".join((info.get("hashtags", []) + BASE_TAGS)[:5])
+def tiktok_caption(info, code="my"):
+    tags = " ".join((info.get("hashtags", []) + base_tags(code))[:5])
     return f"{info.get('hook', info.get('title', ''))}\n{tags}".strip()[:300]
 
 def describe(d, force=False):
@@ -82,18 +99,20 @@ def describe(d, force=False):
         return _json(path)
     sys.path.insert(0, HERE)
     import recap
-    title = _read(d, "title.txt").splitlines()[0] if _read(d, "title.txt") else "Burmese recap"
+    code = job_lang(d)
+    lang = {"my": "Burmese", "km": "Khmer", "en": "English"}[code]
+    title = _read(d, "title.txt").splitlines()[0] if _read(d, "title.txt") else f"{lang} recap"
     script, story = _read(d, "recap.txt", 6000), _read(d, "story_en.txt", 3500)
     prompt = (
-        "You write the YouTube/TikTok description of a Burmese movie-recap video. Viewers have NOT seen the film.\n"
-        f"Video title: {title}\n\nBurmese narration script:\n{script}\n\nEnglish story notes (for facts):\n{story}\n\n"
-        "Write in everyday spoken Burmese, exciting, like a friend teasing a story. Use ONLY facts from the text above - never invent.\n"
+        f"You write the YouTube/TikTok description of a {lang} movie-recap video. Viewers have NOT seen the film.\n"
+        f"Video title: {title}\n\n{lang} narration script:\n{script}\n\nEnglish story notes (for facts):\n{story}\n\n"
+        f"Write in everyday spoken {lang}, exciting, like a friend teasing a story. Use ONLY facts from the text above - never invent.\n"
         "Return JSON only:\n"
-        '{"title": "catchy Burmese video title, max 70 characters, curiosity-gap, no clickbait lies",\n'
+        '{"title": "catchy ' + lang + ' video title, max 70 characters, curiosity-gap, no clickbait lies",\n'
         ' "hook": "ONE gripping line (max 90 characters) shown first in search results - a shocking moment or a sharp question",\n'
-        ' "summary": "4-6 short Burmese sentences: who the hero is, what he/she is up against, what is at stake, and the turn that makes '
+        ' "summary": "4-6 short ' + lang + ' sentences: who the hero is, what he/she is up against, what is at stake, and the turn that makes '
         'you need to know what happens. DO NOT reveal the ending or who wins; stop on a cliffhanger question.",\n'
-        ' "hashtags": ["5-6 hashtags starting with #, mix Burmese + English, relevant to this film\'s genre/setting"]}')
+        ' "hashtags": ["5-6 hashtags starting with #, mix ' + lang + ' + English, relevant to this film\'s genre/setting"]}')
     out = recap.gemini_text(prompt, d, "describe", json_out=True, temperature=0.8)
     info = None
     try:
@@ -104,15 +123,16 @@ def describe(d, force=False):
     except Exception:
         info = None
     if not info:                                     # no Gemini: first sentences of the script
-        sents = [s.strip() for s in re.split(r"(?<=။)", script) if s.strip()]
+        sep = {"my": r"(?<=။)", "km": r"(?<=។)\s*", "en": r"(?<=[.!?])\s+"}[code]
+        sents = [s.strip() for s in re.split(sep, script) if s.strip()]
         info = {"title": title, "hook": sents[0][:90] if sents else title, "summary": " ".join(sents[1:5]), "hashtags": []}
     info["title"] = str(info.get("title") or title)[:100]
     if isinstance(info.get("hashtags"), str):
         info["hashtags"] = info["hashtags"].split()
     info["hashtags"] = [("#" + h.lstrip("#")) for h in info.get("hashtags", []) if isinstance(h, str) and h.strip()][:6]
-    info["credit"] = music_credit(d)
-    info["description"] = assemble(info)
-    info["tiktok_caption"] = tiktok_caption(info)
+    info["credit"] = "\n\n".join(x for x in (source_credit(d), music_credit(d)) if x)
+    info["description"] = assemble(info, code)
+    info["tiktok_caption"] = tiktok_caption(info, code)
     json.dump(info, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     return info
 
@@ -158,7 +178,7 @@ def auth_youtube():
     redirect = f"http://127.0.0.1:{srv.server_address[1]}"
     url = c["auth_uri"] + "?" + urllib.parse.urlencode({
         "client_id": c["client_id"], "redirect_uri": redirect, "response_type": "code", "access_type": "offline",
-        "prompt": "consent", "scope": "https://www.googleapis.com/auth/youtube.upload"})
+        "prompt": "consent", "scope": "https://www.googleapis.com/auth/youtube"})
     say("Open this URL and approve (browser should open by itself):\n" + url)
     webbrowser.open(url)
     code = _serve_until(srv, got).get("code") or fail(f"no code returned: {got}")
@@ -189,11 +209,15 @@ def upload_youtube(d, privacy):
     info, vid = load_info(d), video_file(d)
     if not vid:
         fail("no video file in job dir")
+    first_note = ""
+    if privacy == "public" and not (_json(os.path.join(d, "published.json")) or {}).get("youtube"):
+        privacy, first_note = "unlisted", "ပထမဆုံးတင်ရင် Unlisted အရင်ပဲ — copyright စစ်ပြီးမှ Public ပြောင်းပါ"
     tok = _yt_access()
     size = os.path.getsize(vid)
-    tags = [h.lstrip("#") for h in info.get("hashtags", []) + BASE_TAGS]
+    code = job_lang(d)
+    tags = [h.lstrip("#") for h in info.get("hashtags", []) + base_tags(code)]
     meta = {"snippet": {"title": _clean(info["title"], 100), "description": _clean(info["description"], 4900),
-                        "tags": tags[:15], "categoryId": "24", "defaultLanguage": "my", "defaultAudioLanguage": "my"},
+                        "tags": tags[:15], "categoryId": "24", "defaultLanguage": code, "defaultAudioLanguage": code},
             "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False, "embeddable": True}}
     h = {"Authorization": f"Bearer {tok}", "X-Upload-Content-Type": "video/mp4", "X-Upload-Content-Length": str(size)}
     r = requests.post("https://www.googleapis.com/upload/youtube/v3/videos",
@@ -241,6 +265,8 @@ def upload_youtube(d, privacy):
                 say(f"NOTE thumbnail not set ({r.json().get('error', {}).get('message', r.status_code)} - channel needs phone verification)")
         except Exception as e:
             say(f"NOTE thumbnail not set ({e})")
+    if first_note:
+        say(f"NOTE {first_note}")
     if real != privacy:
         say(f"NOTE YouTube made it {real} (a Google project that has not passed the API audit can only post private videos)")
     return {"url": f"https://youtu.be/{vid_id}", "privacy": real}
@@ -349,6 +375,116 @@ def upload_tiktok(d, privacy):
             fail(f"TikTok processing failed: {s.get('fail_reason')}")
     fail("TikTok is still processing - check the TikTok app in a few minutes")
 
+# ---------- copyright risk ----------
+COMMERCIAL = ("iqiyi", "youku", "v.qq", "mgtv", "bilibili", "netflix", "disney", "hbo", "primevideo", "viki", "wetv", "tencent",
+              "xhslink", "xiaohongshu", "douyin", "tiktok", "kuaishou", "youtube", "youtu.be", "facebook", "fb.watch")
+
+def source_license(d):
+    """Licence the source page declares (yt-dlp reads it for YouTube / archive.org). Cached in JOBDIR/license.json."""
+    cache = os.path.join(d, "license.json")
+    if _json(cache) is not None:
+        return _json(cache)
+    url, info = _read(d, "source.txt").split("\n")[0].strip(), {}
+    if url.startswith("http") and not re.search(r"xhslink|xiaohongshu|rednote|xhs\.cn", url):
+        try:
+            r = subprocess.run([os.path.join(HERE, ".venv", "bin", "yt-dlp"), "--no-warnings", "--skip-download", "--no-playlist",
+                                "--print", "%(license)s\t%(title)s\t%(uploader)s", url], capture_output=True, text=True, timeout=60)
+            lic, title, up = (((r.stdout.strip().splitlines() or [""])[0].split("\t") + ["", ""])[:3]) if r.returncode == 0 else ("NA", "", "")
+            info = {"license": "" if lic in ("NA", "None") else lic, "title": title, "uploader": up if up != "NA" else "", "url": url}
+        except Exception:
+            return {}
+    json.dump(info, open(cache, "w", encoding="utf-8"), ensure_ascii=False)
+    return info
+
+def risk_check(d):
+    """Estimate only: nobody can pre-test YouTube Content ID. Returns (level, [reasons]) with level high|medium|low."""
+    src, log = _read(d, "source.txt").lower(), _read(d, "run.log")
+    lic = (source_license(d).get("license") or "").lower()
+    # "background: original audio fully muted ..." also starts with "background: original", so match the mute first
+    orig_audio = "fully muted" not in log and "background: original" in log
+    if "creativecommons.org/licenses/" in lic or "creative commons" in lic:
+        if "-nd" in lic:
+            return "high", ["source license က CC-ND (ပြင်ဆင်/ဖြတ်ဆက်တာ ခွင့်မပြု) — recap လုပ်လို့ မရဘူး"]
+        why = [f"source က Creative Commons license နဲ့ ({lic.split('/licenses/')[-1].strip('/') or 'CC'}) — reuse ခွင့်ပြုထားတယ်"]
+        if "-nc" in lic:
+            return "medium", why + ["CC-NC ဖြစ်လို့ ငွေရှာ (monetize) မလုပ်ရဘူး"]
+        return "low", why + ["credit (source နာမည်/link) ကို description ထဲ ထည့်ရမယ် — အလိုအလျောက် ထည့်ပေးမယ်",
+                             "ဒါပေမယ့် video ထဲမှာ တခြားသူရဲ့ သီချင်း/ရုပ်ရှင်အပိုင်း ပါနေရင် claim ကျနိုင်သေးတယ်"]
+    if "publicdomain" in lic or "/zero/" in lic:
+        return "low", ["source က Public Domain"]
+    score, why = 0, []
+    if any(k in src for k in COMMERCIAL):
+        score += 2
+        why.append("source ကို ကုမ္ပဏီ/platform ကနေ ယူထားတယ် (owner က Content ID ထည့်ထားနိုင်ခြေ များ)")
+    elif src.startswith("http"):
+        score += 1
+        why.append("source ရဲ့ license မသိရဘူး (Standard license ဆိုရင် ပြန်သုံးခွင့် မရှိ)")
+    else:
+        why.append("ကိုယ်ပိုင် ဖိုင်: footage ကို ကိုယ်တိုင် ပိုင်ခွင့်/ခွင့်ပြုချက် ရှိမှ တင်ပါ")
+    score += 1
+    why.append("video ပုံရိပ်အားလုံးက မူရင်း footage ကနေ ဖြတ်ထားတာ — Content ID က ပုံကိုပါ ဖမ်းတယ်")
+    if orig_audio:
+        score += 1
+        why.append("မူရင်း music/SFX ကို နောက်ခံအဖြစ် သုံးထားတယ် — Content ID က အသံကိုပါ ဖမ်းတယ် (ဆက်တင်မှာ မူရင်းအသံ ပိတ်ပါ)")
+    elif "background" in log:
+        why.append("မူရင်း နောက်ခံအသံ မသုံးဘူး (ကောင်းတယ်)")
+    return ("high" if score >= 3 else "medium" if score == 2 else "low"), why
+
+def source_credit(d):
+    """Attribution line for a CC-BY source (the licence requires it)."""
+    i = source_license(d)
+    lic = (i.get("license") or "").lower()
+    if not ("creativecommons.org/licenses/by" in lic or "creative commons attribution" in lic) or "-nd" in lic:
+        return ""
+    return f'🎬 Source: "{i.get("title", "")}"' + (f" by {i['uploader']}" if i.get("uploader") else "") + \
+           f"\n{i.get('url', '')}\nLicensed under Creative Commons: {i['license']}"
+
+def check_youtube(d):
+    """Ask the API what YouTube thinks of the newest uploaded video. A claim itself is only visible in YouTube Studio."""
+    import requests
+    ups = (_json(os.path.join(d, "published.json")) or {}).get("youtube") or []
+    if not ups:
+        fail("ဒီ video ကို YouTube မှာ မတင်ရသေးပါ")
+    vid = ups[-1]["url"].rsplit("/", 1)[-1]
+    r = requests.get("https://www.googleapis.com/youtube/v3/videos", headers={"Authorization": f"Bearer {_yt_access()}"},
+                     params={"part": "status,contentDetails,processingDetails", "id": vid}, timeout=30)
+    if r.status_code == 403:
+        fail("YouTube ကို မေးခွင့် မရသေးပါ — `.venv/bin/python publish.py auth youtube` ကို တစ်ခါပြန် run (read permission ထပ်ထည့်ရမယ်)")
+    items = r.json().get("items") or []
+    if not items:
+        return {"url": ups[-1]["url"], "verdict": "gone", "notes": ["video ကို YouTube က ဖျက်/ဖယ်ထားတယ် (သို့) မတွေ့တော့ဘူး"]}
+    it = items[0]
+    st, cd, pr = it.get("status", {}), it.get("contentDetails", {}), it.get("processingDetails", {})
+    notes, bad = [], False
+    if st.get("uploadStatus") == "rejected":
+        bad = True
+        notes.append(f"YouTube က ပယ်ချထားတယ်: {st.get('rejectionReason', '?')}")
+    rr = cd.get("regionRestriction")
+    if rr and (rr.get("blocked") or rr.get("allowed") is not None):
+        bad = True
+        notes.append(f"နိုင်ငံအလိုက် ပိတ်ထားတယ်: {rr}")
+    if pr.get("processingStatus") not in (None, "succeeded"):
+        notes.append(f"YouTube က မပြီးသေးဘူး ({pr.get('processingStatus')}) — ခဏနေမှ ပြန်စစ်ပါ")
+    if not bad and not notes:
+        notes.append("API အရ ပြဿနာ မတွေ့ဘူး — ဒါပေမယ့် Content ID claim ကို API က မပြဘူး။ YouTube Studio > Content > video > Restrictions မှာ အတည်ပြုပါ (claim က processing ပြီး မိနစ်/နာရီအနည်းငယ်ကြာမှ ပေါ်တတ်တယ်)")
+    return {"url": ups[-1]["url"], "verdict": "bad" if bad else "ok", "notes": notes}
+
+def make_public(d):
+    """Switch the last uploaded YouTube video to public, only if the API check shows no problem."""
+    import requests
+    res = check_youtube(d)
+    if res["verdict"] != "ok":
+        fail("Public မပြောင်းပါ: " + "; ".join(res["notes"]))
+    vid = res["url"].rsplit("/", 1)[-1]
+    r = requests.put("https://www.googleapis.com/youtube/v3/videos", params={"part": "status"},
+                     headers={"Authorization": f"Bearer {_yt_access()}"},
+                     json={"id": vid, "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False, "embeddable": True}}, timeout=30)
+    if r.status_code == 403:
+        fail("ခွင့်ပြုချက် မလုံလောက်သေးပါ — `.venv/bin/python publish.py auth youtube` ကို တစ်ခါပြန် run ပါ")
+    if r.status_code != 200:
+        fail(f"YouTube refused: {r.text[:300]}")
+    return {"url": res["url"], "privacy": "public"}
+
 # ---------- main ----------
 def record(d, platform, res):
     p = os.path.join(d, "published.json")
@@ -358,7 +494,7 @@ def record(d, platform, res):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["describe", "auth", "upload", "status"])
+    ap.add_argument("cmd", choices=["describe", "auth", "upload", "status", "risk", "check", "public"])
     ap.add_argument("a", nargs="?")
     ap.add_argument("b", nargs="?")
     ap.add_argument("--privacy", choices=["private", "unlisted", "public"], default="private")
@@ -367,6 +503,21 @@ def main():
     if args.cmd == "status":
         for p in PLATFORMS:
             say(f"{p}: {configured(p)}")
+    elif args.cmd == "risk":
+        lv, why = risk_check(args.a)
+        say(f"LEVEL {lv}")
+        for w in why:
+            say(f"WHY {w}")
+    elif args.cmd == "public":
+        res = make_public(args.a)
+        record(args.a, "youtube", res)
+        say(f"URL {res['url']}")
+    elif args.cmd == "check":
+        res = check_youtube(args.a)
+        say(f"URL {res['url']}")
+        say(f"VERDICT {res['verdict']}")
+        for n in res["notes"]:
+            say(f"NOTE {n}")
     elif args.cmd == "describe":
         info = describe(args.a, args.force)
         say(info["title"] + "\n\n" + info["description"])

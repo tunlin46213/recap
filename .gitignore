@@ -28,3 +28,6 @@ music/*.mp3
 
 # third-party product notes (not part of this project)
 RecapMaster-*.md
+
+# downloaded source footage (large)
+sources/

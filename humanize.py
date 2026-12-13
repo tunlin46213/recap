@@ -20,6 +20,33 @@ CHECK_MODELS = ["gemini-flash-latest", "gemini-3.5-flash", "gemini-3-flash-previ
 WRITE_MODELS = ["gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash"]
 CLAUDE_DOWN = False
 WRITERS = {"Claude": 0, "Gemini": 0}
+# Output language, set by recap.py via set_lang(); defaults to Burmese.
+LANG_NAME = "Burmese"
+LANG_SPOKEN = "everyday spoken Burmese (no ᄁည်/၏/၌/မည်/သော/နှင့်/ထို/၍)"
+LANG_END = "Every sentence ends with ။."
+LANG_IS_MY = True
+LANG_CODE = "my"
+
+SCRIPT_RE = {"my": r"[\u1000-\u109F]", "km": r"[\u1780-\u17FF]", "en": r"[A-Za-z]"}
+TERM = {"my": "။", "km": "។", "en": "."}
+
+def set_lang(code, name, spoken, end):
+    global LANG_NAME, LANG_SPOKEN, LANG_END, LANG_IS_MY, LANG_CODE
+    LANG_NAME, LANG_SPOKEN, LANG_END, LANG_IS_MY = name, spoken, end, code == "my"
+    LANG_CODE = code
+
+def in_script(t):
+    """True if the text is written in the output language's script (a rewrite that is not gets dropped)."""
+    return bool(re.search(SCRIPT_RE.get(LANG_CODE, SCRIPT_RE["my"]), t))
+
+def term(t):
+    """End the sentence with the output language's full stop."""
+    e = TERM.get(LANG_CODE, "။")
+    return t if t.endswith(e) or (LANG_CODE == "en" and t[-1:] in ".!?") else t + e
+
+def _sent_count(t):
+    """How many sentences the text holds, in the output language's punctuation."""
+    return len(re.findall(r"[။]" if LANG_IS_MY else (r"[។]" if LANG_CODE == "km" else r"[.!?]"), t))
 
 # ---------- Gemini helpers ----------
 def _post(url, body, timeout=120):
@@ -59,13 +86,19 @@ def claude_json(prompt, rec, workdir, tag):
     return None
 
 # ---------- 1. style bank + admin edits ----------
-def bank():
+def bank(lang=None):
+    """Excerpts for one output language. Rows written before languages existed have no `lang`: they are Burmese."""
+    lang = lang or ("my" if LANG_IS_MY else LANG_CODE)
     rows = []
     try:
         for l in open(BANK, encoding="utf-8"):
             r = json.loads(l)
             t = r.get("text", "")
-            if len(t) >= 200 and t.count(" ") / len(t) < 0.18:      # skip over-spaced (syllable-split) transcriptions
+            if r.get("lang", "my") != lang:
+                continue
+            spaced = t.count(" ") / len(t) if t else 1
+            # Burmese/Khmer transcripts are sometimes split syllable-by-syllable; English is legitimately spaced
+            if len(t) >= 200 and (spaced < 0.18 or lang == "en"):
                 rows.append(r)
     except FileNotFoundError:
         pass
@@ -89,7 +122,7 @@ def _cut(t, n):
     if len(t) <= n:
         return t
     c = t[:n]
-    i = c.rfind("။")
+    i = max(c.rfind(x) for x in ("။", ".", "!", "?"))
     return c[: i + 1] if i > n * 0.5 else c
 
 def examples(story_en, keys, k=4):
@@ -131,7 +164,7 @@ def style_block(story_en, keys):
     except Exception:
         ex = []
     if ex:
-        parts.append("REAL HUMAN NARRATION from top Burmese recap channels (transcribed excerpts). Imitate their rhythm, word "
+        parts.append("REAL HUMAN NARRATION from top " + LANG_NAME + " recap channels (transcribed excerpts). Imitate their rhythm, word "
                      "choice, connectors, sentence endings and the way they build tension. NEVER copy their facts, names or "
                      "channel greetings:\n" + "\n".join(f"[{i + 1}] {_cut(r['text'], 650)}" for i, r in enumerate(ex)))
     ed = edit_pairs()
@@ -150,12 +183,15 @@ def lint(sents):
     ends = [re.sub(r"[။\s]+$", "", s)[-4:] for s in sents]
     for i, s in enumerate(sents):
         r = []
-        if LITERARY.search(s):
-            r.append("literary/written-style word")
-        if s.count("တဲ့") >= 4:
-            r.append("chain of တဲ့ clauses (translated relative clause)")
-        if len(s) > 120 and "၊" not in s:
-            r.append("very long sentence without pauses")
+        if LANG_IS_MY:
+            if LITERARY.search(s):
+                r.append("literary/written-style word")
+            if s.count("တဲ့") >= 4:
+                r.append("chain of တဲ့ clauses (translated relative clause)")
+            if len(s) > 120 and "၊" not in s:
+                r.append("very long sentence without pauses")
+        elif len(s) > 200:
+            r.append("very long sentence")
         if i >= 2 and ends[i] and ends[i] == ends[i - 1] == ends[i - 2]:
             r.append("same ending three times in a row")
         if r:
@@ -167,7 +203,8 @@ UNIT_MARK = re.compile(r"^(\{\d{1,3}:\d{2}\}\s*)")
 
 def split_units(text):
     out = []
-    for u in re.split(r"(?<=။)\s*", text):
+    sep = r"(?<=။)\s*" if LANG_IS_MY else r"(?<=[.!?])\s+"
+    for u in re.split(sep, text):
         u = u.strip()
         if u:
             m = UNIT_MARK.match(u)
@@ -196,9 +233,9 @@ def polish(parts, paras, story, workdir, rec, style=""):
         # (a) back-translation check by a second model
         blocks = []
         for k in ids:
-            blocks.append(f"### PART {k + 1}\nEnglish source:\n{paras[k][2][:900]}\nBurmese narration (numbered):\n" +
+            blocks.append(f"### PART {k + 1}\nEnglish source:\n{paras[k][2][:900]}\n" + LANG_NAME + " narration (numbered):\n" +
                           "\n".join(f"{j}: {s}" for j, (_, s) in enumerate(units[k])))
-        chk = ("You are a strict native Burmese editor who also reads English. For every Burmese sentence below, silently "
+        chk = ("You are a strict native " + LANG_NAME + " editor who also reads English. For every " + LANG_NAME + " sentence below, silently "
                "back-translate it literally into English and compare with the English source of its part. Report ONLY sentences that "
                "(1) change the meaning, invent an event, or drop a key event, or (2) a native ear would hear as TRANSLATED or stiff: "
                "unnatural word order, literal idiom, unidiomatic verb or collocation, written/literary register, wrong relationship "
@@ -227,15 +264,15 @@ def polish(parts, paras, story, workdir, rec, style=""):
             kind, why = issues[(k, j)]
             items.append(f"id {n} | MODE {kind} | part {k + 1} English: {paras[k][2][:500]}\n  previous sentence: {prev}\n"
                          f"  SENTENCE: {units[k][j][1]}\n  problem: {why}")
-        wr = ("You are a hugely popular Burmese YouTube movie-recap narrator. Some sentences of your script sound stiff or "
+        wr = ("You are a hugely popular " + LANG_NAME + " YouTube movie-recap narrator. Some sentences of your script sound stiff or "
               "translated. Rewrite ONLY the listed sentences the way a native narrator would actually SAY them to friends: "
-              "everyday spoken Burmese (no သည်/၏/၌/မည်/သော/နှင့်/ထို/၍), natural word order and idioms, same names, about the same "
+              "everyday spoken " + LANG_NAME + " (no သည်/၏/၌/မည်/သော/နှင့်/ထို/၍), natural word order and idioms, same names, about the same "
               "length (within 20%), end with ။.\n"
               "MODE rephrase: the facts are right - change ONLY the wording. Keep exactly the same facts, the same who-does-what-to-"
               "whom, the same way of addressing people (ခင်ဗျား/မင်း/သူ...) and the same relationship words. Add nothing, drop nothing.\n"
               "MODE fix-meaning: the sentence does not match the English - rewrite it so it says what the English part says, "
               "without inventing anything.\n"
-              "English words people really say in spoken Burmese (Follow, Subscribe, like) are fine to keep.\n\n" +
+              "English words people really say in spoken " + LANG_NAME + " (Follow, Subscribe, like) are fine to keep.\n\n" +
               (style + "\n\n" if style else "") +
               'Reply JSON only: {"fixes": [{"id": 0, "text": "<rewritten sentence>"}]}\n\nSENTENCES:\n' + "\n".join(items))
         got = claude_json(wr, rec, workdir, f"polish{b0}")
@@ -253,10 +290,10 @@ def polish(parts, paras, story, workdir, rec, style=""):
                 n = int(f["id"]); k, j = todo[n]
                 new = rec.spoken_fix(str(f["text"]), quiet=True).strip()
                 old = units[k][j][1]
-                if re.search(r"[က-အ]", new) and 0.7 <= len(new) / max(len(old), 1) <= 1.3 and not re.search(r"[{}\[\]]", new) and new.rstrip("။ ").count("။") == 0:
-                    if re.search(r"လား|မလဲ|လဲ။", old) and not re.search(r"လား|မလဲ|လဲ။", new):
+                if in_script(new) and 0.7 <= len(new) / max(len(old), 1) <= 1.3 and not re.search(r"[{}\[\]]", new) and _sent_count(new.rstrip("။។. ")) == 0:
+                    if LANG_IS_MY and re.search(r"လား|မလဲ|လဲ။", old) and not re.search(r"လား|မလဲ|လဲ။", new):
                         continue
-                    cand[n] = new if new.endswith("။") else new + "။"
+                    cand[n] = term(new)
             except Exception:
                 continue
         if not cand:
@@ -264,7 +301,7 @@ def polish(parts, paras, story, workdir, rec, style=""):
         # (c) a different model verifies that every rewrite keeps the meaning; anything doubtful is reverted
         vitems = [f"id {n} | MODE {issues[todo[n]][0]}\n  English: {paras[todo[n][0]][2][:500]}\n  OLD: {units[todo[n][0]][todo[n][1]][1]}\n  NEW: {c}"
                   for n, c in cand.items()]
-        vp = ("You verify rewrites of Burmese narration sentences. For each id, FIRST translate OLD and NEW into English, then list "
+        vp = ("You verify rewrites of " + LANG_NAME + " narration sentences. For each id, FIRST translate OLD and NEW into English, then list "
               "every fact/event/claim that NEW states but OLD does not (added) and every one OLD states that NEW lost (dropped). "
               "Changed addressing or relationship words and changed who-does-what count as added+dropped.\n"
               "MODE rephrase: faithful=true ONLY if added and dropped are both empty.\n"
@@ -334,7 +371,8 @@ def unify_spacing(texts):
         out = [t.replace(a + " " + b, a + sep + b) if sep == "" else t.replace(a + b, a + " " + b) for t in out]
     return out, len(subs)
 
-EDITOR = ("You are the chief script editor of the most successful Burmese YouTube movie-recap channel. The draft below was "
+def editor_prompt():
+    return ("You are the chief script editor of the most successful " + LANG_NAME + " YouTube movie-recap channel. The draft below was "
           "written sentence by sentence and lightly polished. Edit it so it reads as if ONE veteran professional content "
           "writer wrote the whole script in one sitting and read it aloud until it flowed.\n"
           "Edit ONLY by rewriting single sentences (by id) or dropping a repeated one. NEVER change facts, names, who-does-what, "
@@ -344,22 +382,24 @@ EDITOR = ("You are the chief script editor of the most successful Burmese YouTub
           "bold promise (curiosity gap). Not a flat 'this movie is about...' opening. The hook may use up to 2 sentences.\n"
           "2 RHYTHM: alternate short punchy sentences (5-9 syllable-words) at climaxes with medium ones; never 3 sentences of "
           "similar length in a row.\n"
-          "3 ENDINGS: the DIAGNOSTICS list overused endings. No ending may exceed ~20% of sentences and ပါတော့တယ် at most "
-          "1 in 12. Use the full natural palette: …တယ်၊ …လိုက်တယ်၊ …သွားတယ်၊ …တာပေါ့၊ …ပါရော၊ …တာကိုး၊ …လေ၊ …ပဲ၊ …ပြီ၊ questions.\n"
-          "4 TENSION: before each turning point, plant a micro-cliffhanger in the sentence itself (…ဒါပေမဲ့ ထင်မထားတာက…၊ "
-          "…အဲဒီအချိန်မှာပဲ…). Ending lines of a part may tease what comes next.\n"
+          "3 ENDINGS: the DIAGNOSTICS list overused endings. No ending may exceed ~20% of sentences. "
+          + ("Use ပါတော့တယ် at most 1 in 12 and the full natural palette: …တယ်၊ …လိုက်တယ်၊ …သွားတယ်၊ …တာပေါ့၊ …ပါရော၊ "
+             "…တာကိုး၊ …လေ၊ …ပဲ၊ …ပြီ၊ questions.\n" if LANG_IS_MY else "Vary the shape of every sentence.\n") +
+          "4 TENSION: before each turning point, plant a micro-cliffhanger in the sentence itself"
+          + (" (…ဒါပေမဲ့ ထင်မထားတာက…၊ …အဲဒီအချိန်မှာပဲ…)" if LANG_IS_MY else "")
+          + ". Ending lines of a part may tease what comes next.\n"
           "5 FLOW: each sentence must grow out of the previous one (varied connectors; never 3 sentences opening with the same "
           "word). Pronoun/name use should feel like natural speech, not repeated full names every time.\n"
           "6 NO REPEATS: if a sentence only restates a beat an earlier sentence already told, DROP it (give same_as = the earlier id).\n"
-          "7 VOICE: vivid concrete verbs and Burmese idioms instead of flat translation; at most 1 direct address to the viewer per ~10 "
+          "7 VOICE: vivid concrete verbs and " + LANG_NAME + " idioms instead of flat translation; at most 1 direct address to the viewer per ~10 "
           "sentences; rhetorical questions only at real suspense points.\n"
           "8 NAMES: keep every name/title spelled EXACTLY as in the draft (the glossary is reference only), without inner spaces, identical every time.\n"
           "9 CLOSING: the last 1-2 sentences must land - a punchy, memorable final beat, not a fade-out.\n"
-          "Spoken everyday Burmese only (no သည်/၏/၌/မည်/သော/နှင့်/ထို/၍). Every sentence ends with ။. A rewrite should be 0.6x-1.5x "
+          "Spoken " + LANG_SPOKEN + " only. " + LANG_END + " A rewrite should be 0.6x-1.5x "
           "the length of the original.\n")
 
 def _verify_edits(items, keys):
-    vp = ("You verify edits made by an editor to Burmese narration. For each id translate OLD and NEW into English, then list "
+    vp = ("You verify edits made by an editor to " + LANG_NAME + " narration. For each id translate OLD and NEW into English, then list "
           "every FACT, event or claim that NEW states but OLD does not (added) and every one OLD states that NEW lost (dropped). "
           "Rhetorical questions, teasers, exclamations, emphasis and re-ordered wording that assert NO new fact do NOT count as "
           "added. Changed who-does-what, new events, numbers or relationships DO count. For MODE drop, DUP is the earlier "
@@ -395,7 +435,7 @@ def editor_pass(parts, paras, story, workdir, rec, names=None, style=""):
             for j in range(len(units[k])):
                 body.append(f"{gi}: {units[k][j][1]}")
                 gi += 1
-        prompt = (EDITOR + ("\n" + style + "\n" if style else "") + "\nGLOSSARY:\n" + gl + "\n\nDIAGNOSTICS:\n" + "\n".join(diag) +
+        prompt = (editor_prompt() + ("\n" + style + "\n" if style else "") + "\nGLOSSARY:\n" + gl + "\n\nDIAGNOSTICS:\n" + "\n".join(diag) +
                   '\n\nReply JSON only: {"edits": [{"id": 0, "text": "<rewritten sentence>", "why": "hook|rhythm|ending|tension|flow|voice|closing"}], '
                   '"drops": [{"id": 5, "same_as": 4}]}\n\nSCRIPT:\n' + "\n".join(body))
         got = claude_json(prompt, rec, workdir, f"editor{rnd}")
@@ -412,14 +452,14 @@ def editor_pass(parts, paras, story, workdir, rec, names=None, style=""):
             try:
                 i = int(e["id"]); old = sents[i]
                 new = rec.spoken_fix(str(e["text"]), quiet=True).strip()
-                if not re.search(r"[က-အ]", new) or re.search(r"[{}\[\]]", new) or not 0.6 <= len(new) / max(len(old), 1) <= 1.5:
+                if not in_script(new) or re.search(r"[{}\[\]]", new) or not 0.6 <= len(new) / max(len(old), 1) <= 1.5:
                     continue
-                if new.count("။") > (2 if i < 3 else 1) or (i >= 3 and new.rstrip("။ ").count("။")):
+                if _sent_count(new) > (2 if i < 3 else 1) or (i >= 3 and _sent_count(new.rstrip("။។. "))):
                     continue
-                if re.search(r"လား|မလဲ|လဲ။", old) and not re.search(r"လား|မလဲ|လဲ။", new) and i < 3:
+                if LANG_IS_MY and re.search(r"လား|မလဲ|လဲ။", old) and not re.search(r"လား|မလဲ|လဲ။", new) and i < 3:
                     continue
                 if new != old:
-                    cand[i] = new if new.endswith("။") else new + "။"
+                    cand[i] = term(new)
             except Exception:
                 continue
         for d in got.get("drops", []):
@@ -480,7 +520,7 @@ def _source(k, paras, transcript):
 def _strict_verify(items, keys):
     """items: [(id, source, old, new)] -> {id: faithful?}. NEW may only state what SOURCE supports."""
     blocks = [f"id {i}\n  SOURCE: {src}\n  OLD: {old}\n  NEW: {new}" for i, src, old, new in items]
-    vp = ("You are a strict fact-checker of Burmese narration. For each id, translate NEW literally into English, then list every "
+    vp = ("You are a strict fact-checker of " + LANG_NAME + " narration. For each id, translate NEW literally into English, then list every "
           "concrete claim in NEW that SOURCE does not support: objects, weapons, foods, body parts, places, numbers, feelings, "
           "motives, causes, similes or flourishes stated as fact, who-does-what, titles/roles, relationships. A detail that is "
           "merely plausible is NOT supported. Pure style (rhetorical question, exclamation, teaser, idiom with no factual content) "
@@ -494,13 +534,13 @@ def _strict_verify(items, keys):
 
 def _clean(rec, text, old, maxsent=1, lo=0.6, hi=1.5):
     new = rec.spoken_fix(str(text), quiet=True).strip()
-    if not re.search(r"[က-အ]", new) or re.search(r"[{}\[\]]", new) or not lo <= len(new) / max(len(old), 1) <= hi:
+    if not in_script(new) or re.search(r"[{}\[\]]", new) or not lo <= len(new) / max(len(old), 1) <= hi:
         return None
-    if new.count("။") > maxsent or (new.rstrip("။ ").count("။") and maxsent == 1):
+    if _sent_count(new) > maxsent or (_sent_count(new.rstrip("။។. ")) and maxsent == 1):
         return None
-    if re.search(r"လား|မလဲ|လဲ။", old) and not re.search(r"လား|မလဲ|လဲ။", new):
+    if LANG_IS_MY and re.search(r"လား|မလဲ|လဲ။", old) and not re.search(r"လား|မလဲ|လဲ။", new):
         return None
-    return new if new.endswith("။") else new + "။"
+    return term(new)
 
 def _writer(prompt, keys, rec, workdir, tag):
     got = claude_json(prompt, rec, workdir, tag)
@@ -524,9 +564,9 @@ def audit_pass(parts, paras, story, transcript, workdir, rec, names=None, style=
     flagged = {}
     for b0 in range(0, len(units), BATCH):
         ids = list(range(b0, min(b0 + BATCH, len(units))))
-        blocks = [f"### PART {k + 1}\nSOURCE:\n{_source(k, paras, transcript)}\nBurmese narration (numbered):\n" +
+        blocks = [f"### PART {k + 1}\nSOURCE:\n{_source(k, paras, transcript)}\n" + LANG_NAME + " narration (numbered):\n" +
                   "\n".join(f"{j}: {s}" for j, (_, s) in enumerate(units[k])) for k in ids]
-        ap = ("You are an independent fact auditor. For each Burmese sentence below, translate it literally into English and "
+        ap = ("You are an independent fact auditor. For each " + LANG_NAME + " sentence below, translate it literally into English and "
               "compare it with the SOURCE of its part. Report every sentence that states ANY concrete detail the SOURCE does not "
               "contain: an object, weapon, food, body part, number, name, feeling, motive, cause, simile or flourish presented as "
               "fact, a different who-does-what, a different title/role (e.g. king instead of marshal), or an exaggeration "
@@ -552,9 +592,9 @@ def audit_pass(parts, paras, story, transcript, workdir, rec, names=None, style=
                  f"{units[k][j - 1][1] if j else ''}\n  SENTENCE: {units[k][j][1]}\n  NOT IN SOURCE (remove or replace with what the "
                  f"source says): {'; '.join(flagged[(k, j)])}" + (f"\n  last attempt failed because: {feedback[(k, j)]}" if (k, j) in feedback else "")
                  for n, (k, j) in enumerate(todo)]
-        wp = ("You are a Burmese movie-recap narrator and a stickler for facts. Rewrite ONLY the listed sentences so they contain "
+        wp = ("You are a " + LANG_NAME + " movie-recap narrator and a stickler for facts. Rewrite ONLY the listed sentences so they contain "
               "NOTHING that is not in the SOURCE: delete or replace the unsupported details, keep every supported fact, same "
-              "names/titles as the glossary, everyday spoken Burmese (no သည်/၏/၌/မည်/သော/နှင့်/ထို/၍), about the same length, one "
+              "names/titles as the glossary, everyday spoken " + LANG_NAME + " (no သည်/၏/၌/မည်/သော/နှင့်/ထို/၍), about the same length, one "
               "sentence ending with ။. If the unsupported detail is the whole point of the sentence, say what the SOURCE says at "
               "that moment instead.\nGLOSSARY:\n" + gl + "\n\n" + (style + "\n\n" if style else "") +
               'Reply JSON only: {"fixes": [{"id": 0, "text": "<rewritten sentence>"}]}\n\nSENTENCES:\n' + "\n".join(items))
@@ -593,7 +633,7 @@ def audit_pass(parts, paras, story, transcript, workdir, rec, names=None, style=
         for j in range(len(units[k])):
             body.append(f"{gi}: {units[k][j][1]}"); gi += 1
     story_txt = re.sub(r"\[\d+:\d{2}\]", "\n", re.sub(r"[*#_`]+", "", story))[:7000]
-    lp = ("You are the story editor of a Burmese movie-recap channel. A viewer who has NOT seen the video will hear this narration "
+    lp = ("You are the story editor of a " + LANG_NAME + " movie-recap channel. A viewer who has NOT seen the video will hear this narration "
           "ONCE. Compare the narration with the English STORY and find every place that would confuse or mislead that viewer:\n"
           "A HOOK TRUTH: sentences 0-2 must not contradict or twist the story (e.g. saying someone was 'saved' when he fled).\n"
           "B CONTESTS: for EVERY fight/duel/round/bet/negotiation the narration must make clear (1) who faces whom, (2) how it "
@@ -603,7 +643,7 @@ def audit_pass(parts, paras, story, transcript, workdir, rec, names=None, style=
           "called by two different titles (marshal vs king...) - use the STORY's title everywhere.\n"
           "D CAUSE/EFFECT: an event with no stated cause or permission that the STORY gives (who orders/allows/hands over what).\n"
           "For each real problem give ONE replacement text for ONE sentence id (it may become up to 2 sentences, at most 1.8x the "
-          "length), using ONLY facts of the STORY, same names as the glossary, everyday spoken Burmese (no သည်/၏/၌/မည်/သော/နှင့်/ထို/၍), "
+          "length), using ONLY facts of the STORY, same names as the glossary, everyday spoken " + LANG_NAME + " (no သည်/၏/၌/မည်/သော/နှင့်/ထို/၍), "
           "ending with ။. At most 12 fixes; skip anything that is already clear. Never invent.\n"
           'Reply JSON only: {"fixes": [{"id": 0, "kind": "hook|contest|who|cause", "problem": "short English", "text": "<replacement>"}]}\n\n'
           "GLOSSARY:\n" + gl + "\n\nSTORY:\n" + story_txt + "\n\nNARRATION:\n" + "\n".join(body))

@@ -49,6 +49,37 @@ FM_MODEL = "claude-haiku-5.5"
 HERE     = os.path.dirname(os.path.abspath(__file__))
 TTS_CHARS_PER_SEC = 15.0   # measured: Burmese edge-tts speaks ~15 chars/second
 
+# ---------- output languages ----------
+# cps = characters the TTS speaks per second, used to size each paragraph of the script.
+LANGS = {
+    "my": {"name": "Burmese", "label": "မြန်မာ", "cps": 15.0,
+           "font": "Noto Sans Myanmar", "font_bold": "Noto Sans Myanmar Black",
+           "edge": ("my-MM-ThihaNeural", "my-MM-NilarNeural"),
+           "outro": "ကြိုက်ရင် Like နဲ့ Subscribe လေး လုပ်ပေးခဲ့ပါဦး",
+           "fallback_title": "ရုပ်ရှင် ဇာတ်လမ်းအကျဉ်း",
+           "end": "Every sentence ends with ။.",
+           "spoken": "everyday spoken Burmese (no သည်/၏/၌/မည်/သော/နှင့်/ထို/၍)",
+           "script_re": r"[\u1000-\u109F]", "sent_re": r"(?<=။)", "strip": "။", "clause_re": r"(?<=၊)"},
+    "km": {"name": "Khmer", "label": "ខ្មែរ", "cps": 13.0,
+           "font": "Noto Sans Khmer", "font_bold": "Noto Sans Khmer Black",
+           "edge": ("km-KH-PisethNeural", "km-KH-SreymomNeural"),
+           "outro": "បើចូលចិត្ត សូមចុច Like និង Subscribe ផង",
+           "fallback_title": "សេចក្តីសង្ខេបរឿង",
+           "end": "Every sentence ends with the Khmer sign ។ (never the Burmese ။).",
+           "spoken": "everyday spoken Khmer",
+           "script_re": r"[\u1780-\u17FF]", "sent_re": r"(?<=[។.!?])\s*", "strip": "។", "clause_re": r"(?<=[,៖])\s*"},
+    "en": {"name": "English", "label": "English", "cps": 14.0,
+           "font": "Noto Sans", "font_bold": "Noto Sans Bold",
+           "edge": ("en-US-GuyNeural", "en-US-AriaNeural"),
+           "outro": "If you enjoyed this, hit Like and Subscribe",
+           "fallback_title": "Movie Recap",
+           "end": "Every sentence ends with a full stop.",
+           "spoken": "natural spoken English",
+           "script_re": r"[A-Za-z]", "sent_re": r"(?<=[.!?])\s+", "strip": "", "clause_re": r"(?<=[,;:])\s+"},
+}
+LANG_CODE = "my"            # set from --lang-out before the pipeline runs
+LANG = LANGS[LANG_CODE]
+
 MOBILE_UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 "
              "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1")
 REDNOTE_RE = r"xhslink\.com|xiaohongshu\.com|rednote\.com|xhs\.cn"
@@ -127,22 +158,56 @@ def extract_audio(video, workdir):
     return out
 
 # ---------- 3. transcribe ----------
-def transcribe(audio, lang):
-    log(f"transcribing with Groq Whisper (lang={lang or 'auto'})")
-    cmd = ["curl", "-s", "--max-time", "600", GROQ_URL,
+GROQ_RETRY_HTTP = {408, 409, 425, 429, 500, 502, 503, 504}
+
+def _groq_call(path, lang):
+    cmd = ["curl", "-sS", "--max-time", "300", "-w", "\n%{http_code}", GROQ_URL,
            "-H", f"Authorization: Bearer {GROQ_KEY}",
-           "-F", "model=whisper-large-v3", "-F", f"file=@{audio}", "-F", "response_format=verbose_json"]
+           "-F", "model=whisper-large-v3", "-F", f"file=@{path}", "-F", "response_format=verbose_json"]
     if lang:
         cmd += ["-F", f"language={lang}"]
-    r = run(cmd)
-    try:
-        data = json.loads(r.stdout)
-    except Exception:
-        die(f"Groq non-JSON: {r.stdout[:300]}")
-    if "text" not in data:
-        die(f"Groq error: {json.dumps(data)[:400]}")
-    txt = data["text"].strip()
-    segs = data.get("segments") or []
+    tries, err = 8, ""
+    for attempt in range(tries):
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        body, _, code = r.stdout.rpartition("\n")
+        if r.returncode == 0 and code == "200":
+            try:
+                data = json.loads(body)
+            except Exception:
+                die(f"Groq non-JSON: {body[:300]}")
+            if "text" not in data:
+                die(f"Groq error: {json.dumps(data)[:400]}")
+            return data
+        if r.returncode == 0 and code.isdigit() and int(code) not in GROQ_RETRY_HTTP:
+            die(f"Groq HTTP {code}: {body[:300]}")      # bad key / bad request: retrying cannot help
+        err = (r.stderr.strip() or f"HTTP {code}: {body[:120]}")[-160:]
+        log(f"Groq upload failed (try {attempt + 1}/{tries}), retrying: {err}")
+        time.sleep(min(30, 4 * (attempt + 1)))          # rate limits need a longer back-off than a dropped TLS session
+    log(f"WARNING: this part could not be transcribed, carrying on without it: {err}")
+    return None
+
+def transcribe(audio, lang):
+    log(f"transcribing with Groq Whisper (lang={lang or 'auto'})")
+    chunk = 300
+    tmp = tempfile.mkdtemp(prefix="groqchunks_")
+    run(["ffmpeg", "-y", "-v", "error", "-i", audio, "-f", "segment", "-segment_time", str(chunk),
+         "-c", "copy", os.path.join(tmp, "c%03d.mp3")])
+    parts = sorted(f for f in os.listdir(tmp) if f.endswith(".mp3"))
+    txts, segs = [], []
+    for i, f in enumerate(parts):
+        data = _groq_call(os.path.join(tmp, f), lang)
+        if data is None:
+            continue
+        txts.append(data["text"].strip())
+        for s in data.get("segments") or []:
+            s = dict(s)
+            s["start"] = float(s.get("start", 0)) + i * chunk
+            s["end"] = float(s.get("end", 0)) + i * chunk
+            segs.append(s)
+    shutil.rmtree(tmp, ignore_errors=True)
+    txt = " ".join(t for t in txts if t)
+    if not txt:
+        die("Groq transcribe failed for every part — check the network and try again")
     timed = timed_transcript(segs) or txt
     log(f"transcript: {len(txt)} chars, {len(segs)} timed segments")
     return timed, segs
@@ -241,13 +306,13 @@ def watch_story(video, lang, transcript, workdir):
     keys = gemini_keys()
     if not keys:
         return None
-    small = os.path.join(workdir, "watch.mp4")
-    for h, fps, crf in ((360, 2, 32), (270, 1, 36)):
+    watch_path, small = os.path.join(workdir, "watch.mp4"), ""
+    for h, fps, crf in ((360, 2, 32), (270, 1, 36), (240, 1, 40)):
         r = run(["ffmpeg", "-y", "-v", "error", "-i", video, "-vf", f"scale=-2:{h},fps={fps}", "-c:v", "libx264",
-                 "-preset", "veryfast", "-crf", str(crf), "-c:a", "aac", "-b:a", "48k", "-ac", "1", small])
-        if os.path.exists(small) and os.path.getsize(small) <= 14 * 1024 * 1024:
+                 "-preset", "veryfast", "-crf", str(crf), "-c:a", "aac", "-b:a", "48k", "-ac", "1", watch_path])
+        if os.path.exists(watch_path) and os.path.getsize(watch_path) <= 14 * 1024 * 1024:
+            small = watch_path
             break
-        small = ""
     if not small or not os.path.exists(small):
         log("video watch skipped: the video is too long to send inline")
         return None
@@ -268,6 +333,10 @@ def watch_story(video, lang, transcript, workdir):
         "whom, how it ends (winner/loser/score), what is at stake, and whether it is the deciding one. Make cause and effect "
         "explicit (who orders or allows what, why someone flees, who saves whom).\n"
         "- Keep every plot point, including the ending (if the video is cut off, end where it ends).\n"
+        "- NOT part of the story, so never retell them: opening title cards, studio/production/sponsor logos and "
+        "names, 'presented by' or funding notices, and the end credits (cast, crew, artwork, thanks). Begin at the "
+        "first real story event. When the end credits start, write ONE final paragraph that is exactly "
+        "'END CREDITS' after its [m:ss] marker, and nothing else.\n"
         "- Plain prose paragraphs only: no headings, lists or commentary.\n"
         "- TIME MARKERS: start EVERY paragraph with the [m:ss] video time where that part begins (increasing order; begin a "
         "new paragraph about every 20-40 seconds of video).\n\n"
@@ -325,36 +394,30 @@ STYLE_EXAMPLE = (
     "ဒါပေမဲ့ ဒီငွေတွေကြောင့်ပဲ သူ့ဘဝက ဒုက္ခတွေထဲ ရောက်ရတော့မှာပါ။")
 
 def burmese_script(story, target_chars, workdir, allowed=""):
-    log(f"step b: English -> spoken Burmese narration (target ~{target_chars} chars)")
+    lang = LANG["name"]
+    log(f"step b: English -> spoken {lang} narration (target ~{target_chars} chars)")
     prompt = (
-        "You are a popular Burmese YouTube movie-recap narrator. Turn the English story below into a "
-        "Burmese voice-over script.\n\n"
-        "STYLE (very important):\n"
-        "- Use natural SPOKEN Burmese (ပြောဟန်), like talking to the audience. "
-        "Never use literary forms: သည်, ၏, ၌, မည်, ၍, သော, နှင့်, ထို, သို့သော်. "
-        "Use instead: တယ်/ပါတယ်, ရဲ့, မှာ, မယ်, ပြီး, တဲ့, နဲ့, အဲဒီ, ဒါပေမဲ့.\n"
-        "- Vary sentence endings: …တယ်။ …ပါတယ်။ …လိုက်တယ်။ …ပါတော့တယ်။ …လေရဲ့။ …သွားပါရော။ …တာကိုး။ "
-        "Never end two sentences in a row with the same ending.\n"
-        "- Short-to-medium sentences (max ~25 words). Use ၊ for pauses. End every sentence with ။\n"
-        "- Translate roles naturally (mob boss = ဂိုဏ်းခေါင်း, boss's son = ဂိုဏ်းခေါင်းရဲ့သား, "
-        "boxer = လက်ဝှေ့သမား, police = ရဲ, subway = မြေအောက်ရထား). "
-        "Transliterate names into Burmese once and keep them identical throughout.\n"
+        f"You are a popular {lang} YouTube movie-recap narrator. Turn the English story below into a "
+        f"{lang} voice-over script.\n\n"
+        + style_rules() +
+        f"- Translate roles naturally and transliterate names into {lang} once, keeping them identical "
+        "throughout.\n"
         "- First sentence is a hook; last sentence closes the story. Cover the ending fully.\n"
-        "- Every 3-4 paragraphs, end with a short suspense line or rhetorical question "
-        "(e.g. …ဘာဖြစ်သွားမလဲ။) to keep viewers hooked.\n"
-        f"- Length: about {target_chars} Burmese characters (~{target_chars // 55} sentences). "
+        "- Every 3-4 paragraphs, end with a short suspense line or rhetorical question to keep viewers hooked.\n"
+        f"- Length: about {target_chars} {lang} characters (~{target_chars // 55} sentences). "
         "Summarise minor details; keep the main plot points.\n"
         "- TIME MARKERS: each English paragraph starts with a video time marker like [3:25]. Start each "
-        "Burmese paragraph with the SAME marker (ASCII digits in square brackets) of the English paragraph "
+        f"{lang} paragraph with the SAME marker (ASCII digits in square brackets) of the English paragraph "
         "it retells, in order. If you merge paragraphs, keep the first marker. "
         f"Allowed markers (use ONLY these, never invent other times): {allowed}\n"
-        "- Output only the Burmese script: no title, headings, markdown, English or notes "
-        "(the [m:ss] markers are the only non-Burmese text allowed).\n\n"
-        "Style example (different story, imitate only the tone):\n" + STYLE_EXAMPLE +
-        "\n\nEnglish story:\n" + story)
+        f"- Output only the {lang} script: no title, headings, markdown or notes "
+        "(the [m:ss] markers are the only non-script text allowed).\n\n"
+        + ("Style example (different story, imitate only the tone):\n" + STYLE_EXAMPLE + "\n\n"
+           if LANG_CODE == "my" else "")
+        + "English story:\n" + story)
     return fm_chat([{"role": "user", "content": prompt}], workdir, "burmese", temperature=0.6)
 
-STYLE_RULES = (
+STYLE_RULES_MY = (
     "STYLE (very important):\n"
     "- Natural SPOKEN Burmese (ပြောဟန်), like talking to the audience. Never use literary forms: "
     "သည်, ၏, ၌, မည်, ၍, သော, နှင့်, ထို, သို့သော်. Use instead: တယ်/ပါတယ်, ရဲ့, မှာ, မယ်, ပြီး, တဲ့, နဲ့, "
@@ -363,6 +426,39 @@ STYLE_RULES = (
     "Never end two sentences in a row the same way.\n"
     "- Short-to-medium sentences (max ~25 words). Use ၊ for pauses. End every sentence with ။\n"
     "- Output only Burmese narration: no title, headings, markdown, English or notes.\n")
+
+STYLE_RULES_KM = (
+    "STYLE (very important):\n"
+    "- Natural SPOKEN Khmer, like talking to the audience. Avoid stiff formal or literary register.\n"
+    "- Vary sentence shapes; never end two sentences in a row the same way.\n"
+    "- Short-to-medium sentences (max ~25 words).\n"
+    "- Output only Khmer narration: no title, headings, markdown, English or notes.\n")
+
+STYLE_RULES_EN = (
+    "STYLE (very important):\n"
+    "- Natural spoken English, like talking to the audience. Conversational, not essayistic.\n"
+    "- Vary sentence shapes; never start two sentences in a row the same way.\n"
+    "- Short-to-medium sentences (max ~25 words).\n"
+    "- Output only the narration: no title, headings, markdown or notes.\n")
+
+STYLE_RULES_ALL = {"my": STYLE_RULES_MY, "km": STYLE_RULES_KM, "en": STYLE_RULES_EN}
+
+def style_rules():
+    return STYLE_RULES_ALL[LANG_CODE]
+
+CREDITS_RE = re.compile(r"\b(?:end|closing|final)\s+credits\b|\bcredits?\s+(?:roll|begin|start|sequence)", re.I)
+
+def cut_credits(story, src_dur):
+    """Drop a trailing end-credits paragraph the watcher marked, and stop using footage from there on."""
+    marks = [(int(m[1]) * 60 + int(m[2]), m.start(), m.end()) for m in MARK_RE.finditer(story)]
+    if not marks:
+        return story, src_dur
+    t, start, body = marks[-1]
+    tail = story[body:].strip()
+    if t < src_dur * 0.5 or len(tail) > 300 or not CREDITS_RE.search(tail):
+        return story, src_dur
+    log(f"end credits start at {mmss(t)} — left out of the story and the footage")
+    return story[:start].rstrip() + "\n", min(src_dur, float(t))
 
 def story_paragraphs(story, end, min_len=12.0):
     """English story with [m:ss] paragraph markers -> [(t0, t1, text)] covering 0..end.
@@ -405,10 +501,13 @@ def name_glossary(story, workdir):
     return g
 
 def _name_glossary(story, workdir):
-    prompt = ("List the characters of this story with a Burmese transliteration of each name (or a short "
-              "Burmese role word when unnamed: mob boss = ဂိုဏ်းခေါင်း, boss's son = ဂိုဏ်းခေါင်းရဲ့သား, "
-              "boxer = လက်ဝှေ့သမား, police = ရဲ, mayor = မြို့တော်ဝန်, secretary = အတွင်းရေးမှူး). "
-              'Reply with JSON only: {"English name or role": "Burmese", ...}\n\nStory:\n' + story[:8000])
+    lang = LANG["name"]
+    hint = ("mob boss = ဂိုဏ်းခေါင်း, boss's son = ဂိုဏ်းခေါင်းရဲ့သား, boxer = လက်ဝှေ့သမား, police = ရဲ, "
+            "mayor = မြို့တော်ဝန်, secretary = အတွင်းရေးမှူး" if LANG_CODE == "my" else
+            "use the ordinary everyday word for the role")
+    prompt = (f"List the characters of this story with a {lang} transliteration of each name (or a short "
+              f"{lang} role word when unnamed: {hint}). "
+              'Reply with JSON only: {"English name or role": "' + lang + '", ...}\n\nStory:\n' + story[:8000])
     try:
         try:
             out = fm_chat([{"role": "user", "content": prompt}], workdir, "glossary", max_tokens=800,
@@ -427,7 +526,7 @@ GEMINI_TEXT_MODEL = "gemini-3.8-flash"
 GEMINI_BATCH = 8            # story paragraphs per request (free tier has a small daily request quota)
 GEMINI_LEN_ASK = 0.65       # ask for less than the budget: models overshoot (recalibrate from logs)
 
-RECAP_VOICE = """How top Burmese movie-recap narrators talk (follow this closely):
+RECAP_VOICE_MY = """How top Burmese movie-recap narrators talk (follow this closely):
 - Pure everyday spoken Burmese, as if telling a friend an exciting story. NOT a translation: rebuild every
   sentence the way a Burmese person would naturally say it. No literary words (သည်/၏/၌/မည်/သော/နှင့်/ထို).
 - Natural connectors: ဆိုတော့၊ အဲ့ဒီအချိန်မှာပဲ၊ ဒါပေမဲ့၊ ပြီးတော့၊ ဒီလိုနဲ့၊ တကယ်တော့၊ ထင်မထားတာက။
@@ -444,6 +543,41 @@ RECAP_VOICE = """How top Burmese movie-recap narrators talk (follow this closely
   e.g. marshal/king); introduce a character with their role at first mention.
 - Faithful: use ONLY facts in the English text. Never add objects, weapons, foods, feelings, motives or similes that are not there.
 - Every sentence ends with ။"""
+
+RECAP_VOICE_KM = """How top Khmer movie-recap narrators talk (follow this closely):
+- Pure everyday spoken Khmer, as if telling a friend an exciting story. NOT a word-for-word translation:
+  rebuild every sentence the way a Cambodian would naturally say it. Avoid stiff formal/literary register.
+- Natural connectors: ប៉ុន្តែ, បន្ទាប់មក, នៅពេលនោះ, តាមពិត, អ្វីដែលមិននឹកស្មានគឺ, ដូច្នេះ.
+- Lively, varied sentence endings; never the same shape twice in a row.
+- Short punchy sentences mixed with medium ones (max ~25 words). Build tension, show the characters' feelings.
+- Professional craft: the very first sentence is a curiosity-gap hook (the most shocking moment or a sharp question), never a
+  flat "this movie is about". Plant a micro-cliffhanger before each turning point. Tell each beat ONCE -
+  never restate an event. Prefer vivid concrete verbs to flat translation. Keep every name spelled identically, no spaces
+  inside a name. End the last part with a punchy memorable line.
+- Clarity for viewers who have not seen the film: for every fight/duel/round/contest say WHO faces WHOM, how it ENDS and whether
+  it decides the outcome; say who orders or allows an action; use each person's title exactly as in the English (never swap
+  e.g. marshal/king); introduce a character with their role at first mention.
+- Faithful: use ONLY facts in the English text. Never add objects, weapons, foods, feelings, motives or similes that are not there.
+- Write plain Khmer sentences; do not use the Burmese ။ mark."""
+
+RECAP_VOICE_EN = """How top English movie-recap narrators talk (follow this closely):
+- Natural spoken English, as if telling a friend an exciting story. Conversational, not essayistic.
+- Lively, varied sentence shapes; never start two sentences in a row the same way.
+- Short punchy sentences mixed with medium ones (max ~25 words). Build tension, show the characters' feelings.
+- Professional craft: the very first sentence is a curiosity-gap hook (the most shocking moment or a sharp question), never a
+  flat "this movie is about". Plant a micro-cliffhanger before each turning point. Tell each beat ONCE -
+  never restate an event. Prefer vivid concrete verbs. Keep every name spelled identically.
+  End the last part with a punchy memorable line.
+- Clarity for viewers who have not seen the film: for every fight/duel/round/contest say WHO faces WHOM, how it ENDS and whether
+  it decides the outcome; say who orders or allows an action; use each person's title exactly as in the source (never swap
+  e.g. marshal/king); introduce a character with their role at first mention.
+- Faithful: use ONLY facts in the English text. Never add objects, weapons, foods, feelings, motives or similes that are not there.
+- Every sentence ends with a full stop."""
+
+RECAP_VOICES = {"my": RECAP_VOICE_MY, "km": RECAP_VOICE_KM, "en": RECAP_VOICE_EN}
+
+def recap_voice():
+    return RECAP_VOICES[LANG_CODE]
 
 GEMINI_TEXT_FALLBACK = ["gemini-flash-latest", "gemini-3.5-flash", "gemini-3-flash-preview"]
 
@@ -504,13 +638,15 @@ def burmese_by_paragraph(paras, story, workdir, scale=1.0, fine=""):
     gl_txt = "\n".join(f"- {k} = {v}" for k, v in gl.items()) or "- (none)"
     n = len(paras)
     budgets = [max(60, int((t1 - t0) * TTS_CHARS_PER_SEC * 0.92 * scale)) for t0, t1, _ in paras]
-    log(f"step b: {n} paragraphs -> Burmese, each sized to its scene "
+    log(f"step b: {n} paragraphs -> {LANG['name']}, each sized to its scene "
         f"({sum(budgets)} chars total ≈ {sum(budgets)/TTS_CHARS_PER_SEC/60:.1f} min)")
     context = MARK_RE.sub("", re.sub(r"[*#_`]+", "", story))[:7000]
     try:
         import humanize
-        style_txt = humanize.style_block(story, gemini_keys())
-        log(f"human style bank: {'examples loaded' if style_txt else 'empty'}")
+        humanize.set_lang(LANG_CODE, LANG["name"], LANG["spoken"], LANG["end"])
+        # the style bank holds Burmese narration excerpts: useless as examples for another language
+        style_txt = humanize.style_block(story, gemini_keys()) if LANG_CODE == "my" else ""
+        log(f"human style bank: {'examples loaded' if style_txt else 'not used for ' + LANG['name']}")
     except Exception as e:
         humanize, style_txt = None, ""
         log(f"human style bank unavailable ({e})")
@@ -523,8 +659,9 @@ def burmese_by_paragraph(paras, story, workdir, scale=1.0, fine=""):
         if k == n - 1:
             role.append("This is the ENDING: finish the story clearly with a closing sentence.")
         elif k % 3 == 2:
-            role.append("End this part with a short suspense line or rhetorical question "
-                        "(e.g. …ဘာဖြစ်သွားမလဲ။ / …ထင်ထားသလိုဖြစ်မလား။) to keep viewers hooked.")
+            role.append("End this part with a short suspense line or rhetorical question"
+                        + (" (e.g. …ဘာဖြစ်သွားမလဲ။ / …ထင်ထားသလိုဖြစ်မလား။)" if LANG_CODE == "my" else "")
+                        + " to keep viewers hooked.")
         return role
 
     def timed_lines(k):
@@ -547,13 +684,13 @@ def burmese_by_paragraph(paras, story, workdir, scale=1.0, fine=""):
             timing = (
                 "- SENTENCE TIMES: start EVERY sentence with the time {m:ss} of the moment in the video it "
                 "describes, taken from the timed transcript of this part below (between {" + mmss(t0) +
-                "} and {" + mmss(t1) + "}). Times must never go backwards. Example: {1:05} ဂျေဆင်က …။ "
-                "{1:09} ဒါပေမဲ့ …။\n")
+                "} and {" + mmss(t1) + "}). Times must never go backwards."
+                + (" Example: {1:05} ဂျေဆင်က …။ {1:09} ဒါပေမဲ့ …။" if LANG_CODE == "my" else "") + "\n")
         prompt = (
-            "You are a popular Burmese YouTube movie-recap narrator. Write the Burmese voice-over for ONE "
-            f"part (part {k + 1} of {n}) of a movie recap.\n\n" + STYLE_RULES +
+            f"You are a popular {LANG['name']} YouTube movie-recap narrator. Write the {LANG['name']} voice-over "
+            f"for ONE part (part {k + 1} of {n}) of a movie recap.\n\n" + style_rules() +
             "- Use these names/roles exactly:\n" + gl_txt + "\n"
-            f"- LENGTH: about {ask} Burmese characters (~{max(1, round(ask / 55))} sentences). "
+            f"- LENGTH: about {ask} {LANG['name']} characters (~{max(1, round(ask / 55))} sentences). "
             "This part is shown over a fixed piece of video, so do not go longer. Summarise if needed.\n"
             "- Narrate ONLY the events of THIS PART, in order. Do not add events, do not repeat earlier "
             "parts, do not jump ahead.\n" + timing + "".join(f"- {r}\n" for r in role) +
@@ -567,9 +704,9 @@ def burmese_by_paragraph(paras, story, workdir, scale=1.0, fine=""):
                       temperature=0.6, max_rounds=2)
         if len(out) > budgets[k] * 1.2:
             out = fm_chat([{"role": "user", "content":
-                            f"Shorten this Burmese narration to about {ask} characters. Keep the spoken "
+                            f"Shorten this {LANG['name']} narration to about {ask} characters. Keep the spoken "
                             "style, the names and the key events; keep the {m:ss} time at the start of "
-                            "each sentence; output only the Burmese text.\n\n" + out}],
+                            f"each sentence; output only the {LANG['name']} text.\n\n" + out}],
                           workdir, f"para{k}s", max_tokens=2000, temperature=0.4, max_rounds=1)
         return spoken_fix(out, quiet=True)
 
@@ -581,22 +718,22 @@ def burmese_by_paragraph(paras, story, workdir, scale=1.0, fine=""):
             ask = int(budgets[k] * GEMINI_LEN_ASK)
             lines = timed_lines(k)
             blocks.append(
-                f"### PART {k + 1} (video {mmss(t0)}-{mmss(t1)}) — about {ask} Burmese characters "
+                f"### PART {k + 1} (video {mmss(t0)}-{mmss(t1)}) — about {ask} {LANG['name']} characters "
                 f"(~{max(1, round(ask / 55))} sentences)\n"
                 + "".join(f"Note: {r}\n" for r in roles(k))
                 + "English:\n" + en
                 + ("\nTimed transcript (original language):\n" + "\n".join(lines) if lines else ""))
         prompt = (
-            "You are a hugely popular Burmese YouTube movie-recap narrator (like the top Myanmar recap "
-            f"channels). Write the Burmese voice-over for the parts below (parts of {n}).\n\n" + RECAP_VOICE +
+            f"You are a hugely popular {LANG['name']} YouTube movie-recap narrator. "
+            f"Write the {LANG['name']} voice-over for the parts below (parts of {n}).\n\n" + recap_voice() +
             ("\n\n" + style_txt if style_txt else "") + "\n\nRules:\n"
             "- Use these names/roles exactly:\n" + gl_txt + "\n"
             "- Each part plays over a fixed piece of video: keep each part close to its character count.\n"
             "- Narrate ONLY the events of each part, in order; do not add events or repeat other parts.\n"
             "- Start EVERY sentence with the time {m:ss} of the moment it describes, taken from that part's "
             "timed transcript and inside that part's video range. Times never go backwards. "
-            "Example: {1:05} ဂျေဆင်က …။ {1:09} ဒါပေမဲ့ …။\n"
-            '- Reply with JSON only: {"parts": [{"part": <number>, "text": "<Burmese narration>"}]}\n\n'
+            + ("Example: {1:05} ဂျေဆင်က …။ {1:09} ဒါပေမဲ့ …။\n" if LANG_CODE == "my" else "")
+            + '- Reply with JSON only: {"parts": [{"part": <number>, "text": "<narration>"}]}\n\n'
             "Whole story (context only, do NOT retell it):\n" + context + "\n\n" + "\n\n".join(blocks))
         for attempt in range(2):
             out = gemini_text(prompt, workdir, f"{tag}_{attempt}", json_out=True)
@@ -628,9 +765,9 @@ def burmese_by_paragraph(paras, story, workdir, scale=1.0, fine=""):
                 parts[k] = v
     over = [k for k in range(n) if len(parts[k]) > budgets[k] * 1.3 and len(parts[k]) > 200]
     if over and gemini_key():
-        sp = ("Shorten each Burmese narration part to the target length. Keep the spoken style, the names, the clarity facts "
+        sp = (f"Shorten each {LANG['name']} narration part to the target length. Keep the spoken style, the names, the clarity facts "
               "(who fights whom, results, why) and the key events; drop minor detail; keep the {m:ss} time at the start of every "
-              "sentence you keep; every sentence ends with ။.\n"
+              f"sentence you keep. {LANG['end']}\n"
               'Reply JSON only: {"parts": [{"part": <number>, "text": "<shortened>"}]}\n\n' +
               "\n\n".join(f"### PART {k + 1} - target about {int(budgets[k] * 0.95)} characters (now {len(parts[k])})\n{parts[k]}"
                            for k in over))
@@ -671,7 +808,7 @@ LLM_LENGTH_OVERSHOOT = 0.75  # the model writes ~1.35x what it is asked for; ask
 def ending_stats(text):
     """(sentence count, share of the most common sentence ending, that ending).
     An ending = last 5 characters, so ပါတယ် repeats count, but ခဲ့တယ်/နေတယ်/သွားတယ် differ."""
-    sents = [s.strip().rstrip("။").strip() for s in re.split(r"(?<=။)", text) if s.strip()]
+    sents = [s.strip().rstrip(LANG["strip"]).strip() for s in re.split(LANG["sent_re"], text) if s.strip()]
     found = [s[-5:] for s in sents if s]
     if not found:
         return 0, 0.0, ""
@@ -690,19 +827,23 @@ def revise_script(text, target_chars, workdir, max_rounds=2, allowed=""):
                                       (f"'{top}' ends {share:.0%} of sentences", monotone)] if c)
         log(f"revising script (round {rnd+1}): {why}")
         ask = int(target_chars * LLM_LENGTH_OVERSHOOT)
+        lang = LANG["name"]
+        vary = ("- Vary sentence endings: no single ending (for example ပါတယ်) in more than 1 of every 3 "
+                "sentences. Mix တယ်, လိုက်တယ်, ပါတော့တယ်, လေရဲ့, တာပါ, ပါရော, တာကိုး, ခဲ့ပြီ, တာပေါ့.\n"
+                "- Keep natural SPOKEN Burmese (no သည်/၏/၌/မည်/သော/နှင့်/ထို).\n"
+                if LANG_CODE == "my" else
+                "- Vary sentence shapes: never end or start two sentences in a row the same way.\n"
+                f"- Keep natural spoken {lang}.\n")
         prompt = (
-            "Revise this Burmese movie-recap voice-over script.\n"
-            f"- Make it about {ask} Burmese characters long (it is now {len(text)}), "
+            f"Revise this {lang} movie-recap voice-over script.\n"
+            f"- Make it about {ask} {lang} characters long (it is now {len(text)}), "
             f"about {ask // 55} sentences: merge short sentences and drop minor details, "
             "but keep every key plot point and the ending.\n"
-            "- Keep natural SPOKEN Burmese (no သည်/၏/၌/မည်/သော/နှင့်/ထို).\n"
-            "- Vary sentence endings: no single ending (for example ပါတယ်) in more than 1 of every 3 "
-            "sentences. Mix တယ်, လိုက်တယ်, ပါတော့တယ်, လေရဲ့, တာပါ, ပါရော, တာကိုး, ခဲ့ပြီ, တာပေါ့.\n"
-            "- Every sentence ends with ။\n"
+            + vary + f"- {LANG['end']}\n"
             "- Keep the [m:ss] time markers at the start of paragraphs, in order. When you merge "
             "paragraphs keep the first marker; never invent or change the time values. "
             f"Allowed markers: {allowed}\n"
-            "- Output only the revised Burmese script.\n\nScript:\n" + text)
+            f"- Output only the revised {lang} script.\n\nScript:\n" + text)
         text = fm_chat([{"role": "user", "content": prompt}], workdir, f"revise{rnd}", temperature=0.5)
     n, share, top = ending_stats(text)
     log(f"script: {len(text)} chars, {n} sentences, top ending '{top}' {share:.0%}")
@@ -720,13 +861,15 @@ SPOKEN_FIXES = [  # safety net: literary -> spoken forms (all grammatical substi
 def spoken_fix(text, quiet=False):
     text = re.sub(r"[*#_`>]+", "", text)                 # stray markdown
     text = re.sub(r"(\[\d{1,3}:\d{2}\])[ \t]*\n+", r"\1 ", text)   # marker alone on a line -> join
-    text = "\n".join(l for l in text.splitlines()
-                     if not re.fullmatch(r"[\sA-Za-z0-9.,:;!?'\"()\-]*", l) or not l.strip())
+    if LANG_CODE != "en":   # drop stray English commentary lines (not when English is the output)
+        text = "\n".join(l for l in text.splitlines()
+                         if not re.fullmatch(r"[\sA-Za-z0-9.,:;!?'\"()\-]*", l) or not l.strip())
     n = 0
-    for pat, rep in SPOKEN_FIXES:
+    for pat, rep in (SPOKEN_FIXES if LANG_CODE == "my" else []):
         text, k = re.subn(pat, rep, text)
         n += k
-    ends = re.findall(r"(\S{1,4})။", text)
+    ends = (re.findall(r"(\S{1,4})။", text) if LANG_CODE == "my"
+            else re.findall(r"(\S{1,12})[។.!?]", text))
     top = max((ends.count(e) for e in set(ends)), default=0)
     if not quiet:
         log(f"style: {n} literary forms converted; {len(ends)} sentences, "
@@ -794,7 +937,7 @@ def parse_script(text, src_dur, valid=None):
         for raw_s in split_sentences(c):                  # sentence-level {m:ss} times
             m = SENT_MARK_RE.search(raw_s)
             txt = SENT_MARK_RE.sub("", raw_s).strip()
-            if re.search(r"[\u1000-\u109F]", txt):
+            if re.search(LANG["script_re"], txt):
                 ss.append((txt, int(m[1]) * 60 + int(m[2]) if m else None))
         t0 = starts[k]
         t1 = starts[k + 1] if k + 1 < len(starts) else (end or t0)
@@ -817,16 +960,17 @@ def parse_script(text, src_dur, valid=None):
     return clean, sents, (anchors if usable else None), para_end
 
 def title_and_names(script, workdir):
-    """Hook-style Burmese title + main character names (for title card, thumbnail, name highlight)."""
+    """Hook-style title + main character names (for title card, thumbnail, name highlight)."""
+    lang = LANG["name"]
     prompt = (
-        "Below is a Burmese movie-recap script. Reply with JSON only, no other text:\n"
-        '{"title": "<YouTube title of a top Burmese recap channel: spoken style, max 35 characters, no emoji, no quotes. It must '
-        "create a curiosity gap or promise a payoff with the most striking person/moment/number from the story (e.g. a "
-        "question, a shocking result, 'ဒီလူကို ဘယ်သူမှ မနိုင်'), NOT a flat description like 'X နဲ့ Y ရဲ့ တိုက်ပွဲ'. Use the "
+        f"Below is a {lang} movie-recap script. Reply with JSON only, no other text:\n"
+        '{"title": "<YouTube title of a top ' + lang + ' recap channel: spoken style, max 35 characters, no emoji, no quotes. It must '
+        "create a curiosity gap or promise a payoff with the most striking person/moment/number from the story (a "
+        "question or a shocking result), NOT a flat description like 'X and Y fight'. Use the "
         'character names exactly as spelled in the script.>", '
         '"names": ["<main character names exactly as spelled in the script, max 6>"]}\n\nScript:\n'
         + script[:6000])
-    title, names = "ရုပ်ရှင် ဇာတ်လမ်းအကျဉ်း", []
+    title, names = LANG["fallback_title"], []
     out = None
     try:
         out = fm_chat([{"role": "user", "content": prompt}], workdir, "title", max_tokens=400,
@@ -852,7 +996,7 @@ GEMINI_TTS_MODELS = ["gemini-3.8-flash-tts"]
 GEMINI_DAILY = 10
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent"
 GEMINI_VOICES = {"male": "Charon", "female": "Kore"}
-ENGINE_CPS = {"edge": 15.0, "gemini": 15.0}   # Burmese chars per second each engine speaks at
+ENGINE_CPS = {"edge": 15.0, "gemini": 15.0}   # legacy default; the per-language cps in LANGS wins
 GEMINI_CHUNK_CHARS = 2200                      # ~2.5 min of audio per request -> ~3 requests per recap
 GEMINI_USAGE_FILE = os.path.join(HERE, ".gemini_usage.json")
 
@@ -1069,10 +1213,10 @@ def split_by_silence(wav, sents, workdir, tag):
     return outs
 
 GEMINI_STYLES = {
-    "A": ("Read the following Burmese movie-recap narration aloud in Burmese, as an engaging, dramatic "
-          "Burmese YouTube movie-recap narrator: lively, natural pace, clear pronunciation. Each line "
+    "A": ("Read the following {lang} movie-recap narration aloud in {lang}, as an engaging, dramatic "
+          "{lang} YouTube movie-recap narrator: lively, natural pace, clear pronunciation. Each line "
           "is one sentence: pause for a full second at the end of every line. Read only the text."),
-    "B": ("Read the following in Burmese as a captivating storyteller telling a thrilling true story to close "
+    "B": ("Read the following in {lang} as a captivating storyteller telling a thrilling true story to close "
           "friends: warm, conversational and intimate, with real suspense - slow down and lower your voice on "
           "shocking moments, speed up slightly in action. Natural pauses, never robotic. Each line is one "
           "sentence: pause for a full second at the end of every line. Read only the text."),
@@ -1083,7 +1227,7 @@ def gemini_voiceover(sents, para_end, female, workdir, voice="", style_key="A"):
     """Premium Burmese narration with Gemini TTS, ~2.5 min per request; one wav per sentence.
     Returns None (caller falls back to edge-tts) if any request fails."""
     voice = voice or GEMINI_VOICES["female" if female else "male"]
-    base_style = GEMINI_STYLES.get(style_key, GEMINI_STYLES["A"])
+    base_style = GEMINI_STYLES.get(style_key, GEMINI_STYLES["A"]).format(lang=LANG["name"])
     chunks, cur = [], []
     for i, s_ in enumerate(sents):
         cur.append(i)
@@ -1124,10 +1268,10 @@ def gemini_voiceover(sents, para_end, female, workdir, voice="", style_key="A"):
 
 # ---------- 5. voiceover ----------
 def split_sentences(text):
-    parts = re.split(r"(?<=။)", text.replace("\n", " "))
+    parts = re.split(LANG["sent_re"], text.replace("\n", " "))
     return [p.strip() for p in parts if len(p.strip()) > 1]
 
-QUESTION_RE = re.compile(r"(လား|လဲ|နည်း|မလား|ဘူးလား)\s*[။?]?$")
+QUESTION_RE = re.compile(r"(လား|လဲ|နည်း|မလား|ဘူးလား)\s*[။?]?$|\?\s*$")
 
 def prosody(i, n, sentence, base_rate):
     """Per-sentence delivery: slower hook and ending, raised pitch on questions."""
@@ -1141,12 +1285,22 @@ def prosody(i, n, sentence, base_rate):
     return f"{rate:+d}%", f"{pitch:+d}Hz"
 
 def _is_syllable_start(s, i):
-    """True if s[i] starts a new Burmese syllable (safe place to cut a line)."""
+    """True if s[i] starts a new syllable of the output language (a safe place to cut a line)."""
     if i <= 0 or i >= len(s):
         return False
     c = s[i]
     if c == " ":
         return True
+    if LANG_CODE == "km":
+        if not ("\u1780" <= c <= "\u17A2"):              # a Khmer consonant opens a cluster
+            return False
+        if s[i - 1] == "\u17D2":                          # COENG: this consonant is subscripted
+            return False
+        if i + 1 < len(s) and s[i + 1] == "\u17D2":       # a subscript follows: keep them together
+            return False
+        return True
+    if LANG_CODE == "en":
+        return False                                     # English only ever breaks at spaces
     if not ("\u1000" <= c <= "\u1021" or "\u1023" <= c <= "\u102A"):
         return False
     if s[i - 1] == "\u1039":                              # stacked consonant
@@ -1158,12 +1312,12 @@ def _is_syllable_start(s, i):
 def sub_chunks(sentence, maxc=70):
     """Split one sentence into subtitle cues of <= maxc chars, at ၊ / spaces / syllables."""
     pieces = []
-    for p in [x.strip() for x in re.split(r"(?<=၊)", sentence) if x.strip()]:
+    for p in [x.strip() for x in re.split(LANG["clause_re"], sentence) if x.strip()]:
         while len(p) > maxc:
             cut = p.rfind(" ", 0, maxc)
             if cut < maxc * 0.4:
                 cut = next((i for i in range(maxc, int(maxc * 0.4), -1)
-                            if _is_syllable_start(p, i)), maxc)
+                            if _is_syllable_start(p, i)), cut if cut > 0 else maxc)
             pieces.append(p[:cut].strip())
             p = p[cut:].strip()
         if p:
@@ -1254,7 +1408,7 @@ def voiceover(sents, para_end, voice, rate, gap, workdir, engine="edge", female=
     if used == "gemini":                     # keep the pace the script was sized for
         speech = sum(media_info(p)["dur"] for p in srcs) or 1
         cps = sum(len(x) for x in sents) / speech
-        tempo = max(1.0, min(1.15, ENGINE_CPS["gemini"] / cps))
+        tempo = max(1.0, min(1.15, LANG["cps"] / cps))
         log(f"Gemini voice pace {cps:.1f} chars/s" + (f" -> sped up x{tempo:.2f}" if tempo > 1.01 else ""))
     frames, durs, gaps, paus = [], [], [], []
     for i, p in enumerate(srcs):
@@ -1326,10 +1480,16 @@ def measure_lufs(path, af):
     return float(m[-1]) if m else -99.0
 
 def load_brand():
-    b = {"channel": "", "outro_text": "ကြိုက်ရင် Like နဲ့ Subscribe လေး လုပ်ပေးခဲ့ပါဦး",
-         "corner_logo": True}
+    b = {"channel": "", "outro_text": LANG["outro"], "corner_logo": True}
     try:
-        b.update(json.load(open(os.path.join(BRAND_DIR, "brand.json"))))
+        cfg = json.load(open(os.path.join(BRAND_DIR, "brand.json")))
+        # outro_text may be one string (the Burmese channel's own) or {lang code: text}
+        outro = cfg.pop("outro_text", None)
+        if isinstance(outro, dict):
+            b["outro_text"] = outro.get(LANG_CODE, LANG["outro"])
+        elif isinstance(outro, str) and LANG_CODE == "my":
+            b["outro_text"] = outro
+        b.update(cfg)
     except Exception:
         pass
     logo = os.path.join(BRAND_DIR, "logo.png")
@@ -1410,12 +1570,16 @@ def nframes(t0, t1):
 def make_clip(video, seg, vf_base, af_base, has_audio, out):
     sp, n = seg["speed"], nframes(seg["t0"], seg["t1"])
     dur = n / FPS
+    # -map/-sn: a source with subtitle or data tracks would otherwise carry them into the clip, and
+    # their original timestamps make the container far longer than the clip, which breaks concat.
     cmd = ["ffmpeg", "-y", "-v", "error", "-threads", "2",
            "-ss", f"{seg['start']:.3f}", "-t", f"{dur * sp + 1:.3f}", "-i", video,
+           "-map", "0:v:0", "-sn", "-dn",
            "-vf", f"setpts=(PTS-STARTPTS)/{sp},fps={FPS},{vf_base},tpad=stop_mode=clone:stop=-1",
            "-frames:v", str(n), "-c:v", "libx264", "-preset", "veryfast", "-crf", "16"]
     if has_audio:
-        cmd += ["-af", f"asetpts=PTS-STARTPTS,{af_base},atempo={sp},apad,atrim=end={dur:.4f}",
+        cmd += ["-map", "0:a:0",
+                "-af", f"asetpts=PTS-STARTPTS,{af_base},atempo={sp},apad,atrim=end={dur:.4f}",
                 "-c:a", "pcm_s16le"]
     run(cmd + [out])
     return out
@@ -1462,10 +1626,11 @@ def write_ass(path, cues, W, H, band, offset, title, outro_t0, end, names, brand
     fs = round(H * 0.085)
     two_lines = fs * 1.9
     margin_v = int(max(H * 0.02, (band - two_lines) / 2)) if band else int(H * 0.06)
-    styles = [style("Sub", "Noto Sans Myanmar", fs, "&H00FFFFFF", max(2, round(H / 160)), 1, 2, margin_v),
-              style("Title", "Noto Sans Myanmar Black", round(H * 0.13), YELLOW, max(3, round(H / 110)),
+    fn, fb = LANG["font"], LANG["font_bold"]
+    styles = [style("Sub", fn, fs, "&H00FFFFFF", max(2, round(H / 160)), 1, 2, margin_v),
+              style("Title", fb, round(H * 0.13), YELLOW, max(3, round(H / 110)),
                     2, 5, 0, int(W * 0.06)),
-              style("Small", "Noto Sans Myanmar", round(H * 0.07), "&H00FFFFFF", 2, 1, 2, int(H * 0.10))]
+              style("Small", fn, round(H * 0.07), "&H00FFFFFF", 2, 1, 2, int(H * 0.10))]
     ev = [f"Dialogue: 1,{ass_time(0.15)},{ass_time(offset - 0.1)},Title,,0,0,0,,"
           f"{{\\fad(350,350)\\blur1}}{title}"]
     for a, b, c in cues:
@@ -1623,7 +1788,9 @@ def render(video, narration, total, spans, anchors, cues, out, title="", names=(
             gain = max(-20.0, min(15.0, bg_target - bg_lufs))
             log(f"background: original {'music/SFX (speech removed)' if remove_speech else 'audio'} "
                 f"at {bg_lufs:.1f} LUFS -> {bg_target:.0f} LUFS, ducked under narration")
-    af_base = f"{base_af},volume={gain:.1f}dB,aformat=sample_rates=48000:channel_layouts=stereo"
+    if not use_bg:
+        log("background: original audio fully muted (licensed music bed only)")
+    af_base = (f"{base_af},volume={gain:.1f}dB," if use_bg else "volume=0,") + "aformat=sample_rates=48000:channel_layouts=stereo"
 
     # ---- music bed (music/ folder): when the original background is weak, or always
     mfile = ""
@@ -1786,6 +1953,8 @@ def main():
     ap = argparse.ArgumentParser(description="Local Burmese recap video pipeline")
     ap.add_argument("source", nargs="?", default="", help="YouTube/RedNote URL or local video file")
     ap.add_argument("--lang", default="", help="transcribe language (zh, en, ...); default auto (zh for RedNote)")
+    ap.add_argument("--lang-out", default="my", choices=sorted(LANGS),
+                    help="language of the recap script, voice and subtitles (default my)")
     ap.add_argument("--female", action="store_true", help="female voice (Nilar)")
     ap.add_argument("--rate", default="+8%", help="speech rate for edge-tts, e.g. +10%%")
     ap.add_argument("--gap", type=float, default=0.2, help="pause between sentences (s)")
@@ -1796,7 +1965,7 @@ def main():
                     help="crop off top N%% (watermark). Default: 12 for RedNote, 0 otherwise")
     ap.add_argument("--cover-bottom", type=float, default=None,
                     help="crop off bottom N%% (original subtitles). Default: 22 for RedNote, 0 otherwise")
-    ap.add_argument("--bg", choices=["auto", "cut", "orig", "none"], default="auto",
+    ap.add_argument("--bg", choices=["auto", "cut", "orig", "none"], default="none",
                     help="background audio: auto/cut = original with centre speech removed; "
                          "orig = original as is; none = voice only")
     ap.add_argument("--max-mb", type=float, default=0,
@@ -1824,6 +1993,10 @@ def main():
     if not args.source:
         ap.error("source is required")
 
+    global LANG, LANG_CODE
+    LANG_CODE, LANG = args.lang_out, LANGS[args.lang_out]
+    log(f"recap language: {LANG['label']} ({LANG['name']})")
+
     is_rednote = bool(re.search(REDNOTE_RE, args.source))
     if not args.lang and is_rednote:
         args.lang = "zh"
@@ -1831,12 +2004,12 @@ def main():
         args.cover_top = 12.0 if is_rednote else 0.0
     if args.cover_bottom is None:
         args.cover_bottom = 22.0 if is_rednote else 0.0
-    voice = "my-MM-NilarNeural" if args.female else "my-MM-ThihaNeural"
+    voice = LANG["edge"][1 if args.female else 0]
     global TTS_CHARS_PER_SEC
     engine = args.tts if args.tts != "auto" else ("gemini" if gemini_key() else "edge")
     if engine == "gemini" and not gemini_key():
         die("--tts gemini needs .gemini_key or GEMINI_API_KEY")
-    TTS_CHARS_PER_SEC = ENGINE_CPS[engine]
+    TTS_CHARS_PER_SEC = LANG["cps"]
 
     os.makedirs(args.out, exist_ok=True)
     workdir = tempfile.mkdtemp(prefix="recap_", dir=args.out)
@@ -1866,6 +2039,7 @@ def main():
             print("\033[1m[4/6] recap\033[0m", flush=True)
             story = (watch_story(video, args.lang, transcript, workdir)
                      if os.environ.get("RECAP_WATCH", "1") != "0" else None) or story_english(transcript, args.lang, workdir)
+            story, src_dur = cut_credits(story, src_dur)
             save("story_en.txt", story)
             target_sec = min(src_dur * 0.95, 720) if src_dur else 480
             target_chars = int(target_sec * TTS_CHARS_PER_SEC / 100) * 100
@@ -1884,6 +2058,8 @@ def main():
         if args.script:
             sp = os.path.join(os.path.dirname(os.path.abspath(args.script)), "story_en.txt")
             story = open(sp).read() if os.path.exists(sp) else ""
+            if story:
+                story, src_dur = cut_credits(story, src_dur)
         paras = story_paragraphs(story, src_dur) if story else []
         valid = ([int(p[0]) for p in paras] or
                  sorted({int(m[1]) * 60 + int(m[2]) for m in MARK_RE.finditer(story)}) or None)
@@ -1892,6 +2068,7 @@ def main():
         log(f"recap: {len(rec)} chars (~{len(rec)/TTS_CHARS_PER_SEC/60:.1f} min of speech)")
         title, names = title_and_names(rec, workdir)
         save("title.txt", title + "\n")
+        save("lang.txt", LANG_CODE + "\n")      # publish.py writes the description in the same language
         print("\033[1m[5/6] voiceover\033[0m", flush=True)
         nar_wav, nar_mp3, srt, total, spans, cues, used = voiceover(
             sents, para_end, voice, args.rate, args.gap, workdir, engine=engine, female=args.female,

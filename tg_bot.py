@@ -57,8 +57,9 @@ STAGES = {"source": "video ဆွဲယူနေသည်", "audio": "audio ထ�
 VOICES = [("Charon", "♂"), ("Fenrir", "♂"), ("Orus", "♂"), ("Kore", "♀")]
 STYLES = [("A", "🎭 A ပြင်းထန်"), ("B", "🎭 B နွေးထွေး")]
 QUALITIES = [("auto", "Auto"), ("720", "720p"), ("1080", "1080p")]
-DEFAULTS = {"voice": "Charon", "style": "A", "music": "auto", "quality": "auto", "audio": False,
-            "pub_yt": True, "pub_tt": True, "pub_priv": "private"}
+DEFAULTS = {"voice": "Charon", "style": "A", "music": "auto", "bg": "none", "quality": "auto", "audio": False,
+            "pub_priv": "unlisted", "lang": "my"}
+OUT_LANGS = [("my", "🇲🇲 မြန်မာ"), ("km", "🇰🇭 ខ្មែរ"), ("en", "🇬🇧 English")]
 
 HELP = ("🎬 Recap bot\n\n"
         "🔗 YouTube (သို့) RedNote link ကို ဒီ chat ထဲ တိုက်ရိုက် paste လုပ်ပြီး ပို့ပါ — မြန်မာ အသံ + စာတန်းပါ recap video ပြန်ပို့ပေးမယ်။\n\n"
@@ -222,21 +223,23 @@ def short(url, n=48):
 
 def opts_line(o):
     v = o.get("voice", "Charon")
-    return (f"🎙 {v} · 🎭 {o.get('style', 'A')} · 🎵 {'ပိတ်' if o.get('music') == 'none' else 'ဖွင့်'} · "
+    lang = dict(OUT_LANGS).get(o.get("lang", "my"), "🇲🇲 မြန်မာ")
+    return (f"{lang} · 🎙 {v} · 🎭 {o.get('style', 'A')} · "
+            f"🎵 {'ပိတ်' if o.get('music') == 'none' else 'ဖွင့်'} · "
             f"📺 {o.get('quality', 'auto')}" + (" · 🎧 audio-only" if o.get("audio") else ""))
 
 def run_job(job):
     chat, url, mid, jid = job["chat"], job["url"], job.get("mid"), job["id"]
     o = job.setdefault("opts", dict(get_s(chat)))
     outdir = os.path.join(JOBS_DIR, f"{time.strftime('%Y%m%d-%H%M%S')}_{chat}")
-    dirid = os.path.basename(outdir)
+    dirid = job["dirid"] = os.path.basename(outdir)
     os.makedirs(outdir, exist_ok=True)
     open(os.path.join(outdir, "source.txt"), "w").write(url + "\n")
     cmd = [PY, "-u", RECAP, url, "--out", outdir]
     if not LOCAL:                       # cloud API: 48 MB copy (+ HD master kept on disk)
         cmd += ["--max-mb", str(MAX_MB)]
     cmd += ["--gemini-voice", o["voice"], "--style", o["style"], "--quality", o["quality"],
-            "--music", o["music"]]
+            "--music", o["music"], "--bg", o.get("bg", "none"), "--lang-out", o.get("lang", "my")]
     if o["voice"] == "Kore":
         cmd.append("--female")          # edge-tts fallback voice follows the gender
     if o["audio"]:
@@ -359,6 +362,38 @@ def worker():
         finally:
             JOBS.task_done()
 
+PENDING_LANG = {}      # token -> (chat, url); the language buttons shown for a pasted link
+
+def ask_lang(chat, url):
+    """A link was pasted: pick the language, then the voice and the rest, before the job starts."""
+    tok = uuid.uuid4().hex[:8]
+    PENDING_LANG[tok] = {"chat": chat, "url": url, "opts": dict(get_s(chat))}
+    rows = [[(lab, f"lang:{tok}:{code}") for code, lab in OUT_LANGS]]
+    send(chat, f"🌐 ဘယ်ဘာသာစကားနဲ့ recap လုပ်မလဲ?\n{url}", kb(*rows))
+
+def setup_screen(tok):
+    """Voice/style/music/quality for this one link, then start."""
+    p = PENDING_LANG[tok]
+    o, url = p["opts"], p["url"]
+    def mark(cond, label):
+        return ("✓ " if cond else "") + label
+    langs = [(mark(o["lang"] == c, lab), f"jset:{tok}:lang:{c}") for c, lab in OUT_LANGS]
+    voices = [(mark(o["voice"] == v, f"{v} {g}"), f"jset:{tok}:voice:{v}") for v, g in VOICES]
+    styles = [(mark(o["style"] == k, lab), f"jset:{tok}:style:{k}") for k, lab in STYLES]
+    music = [(mark(o["music"] != "none", "🎵 Music ဖွင့်"), f"jset:{tok}:music:auto"),
+             (mark(o["music"] == "none", "🎵 ပိတ်"), f"jset:{tok}:music:none")]
+    qual = [(mark(o["quality"] == k, lab), f"jset:{tok}:quality:{k}") for k, lab in QUALITIES]
+    audio = [(f"🎧 Audio-only: {'ဖွင့်' if o['audio'] else 'ပိတ်'}", f"jset:{tok}:audio:toggle")]
+    text = (f"⚙️ ဒီ link အတွက် ဆက်တင်\n{url}\n\n"
+            f"🌐 {dict(OUT_LANGS)[o['lang']]}\n"
+            f"🎙 အသံ: {o['voice']}\n"
+            f"🎭 ပြောပုံ: {o['style']} ({'ပြင်းထန် recap narrator' if o['style'] == 'A' else 'နွေးထွေး ဇာတ်ပြောသူ'})\n"
+            f"🎵 Music: {'ပိတ်' if o['music'] == 'none' else 'ဖွင့် (auto)'}\n"
+            f"📺 Quality: {o['quality']}\n🎧 Audio-only: {'ဖွင့်' if o['audio'] else 'ပိတ်'}\n\n"
+            "ပြောင်းချင်တာ နှိပ်ပြီး ▶️ စတင်မယ် ကို နှိပ်ပါ။")
+    return text, kb(langs, voices, styles, music, qual, audio,
+                    [("▶️ စတင်မယ်", f"jgo:{tok}"), ("❌ မလုပ်တော့", f"jno:{tok}")])
+
 def add_job(chat, url, opts, redo=None, note=""):
     with STATE_LOCK:
         pos = len(STATE["pending"]) + (1 if STATE["current"] else 0)
@@ -378,15 +413,20 @@ def menu_screen(chat):
     styles = [(mark(s["style"] == k, lab), f"set:style:{k}") for k, lab in STYLES]
     music = [(mark(s["music"] != "none", "🎵 Music ဖွင့်"), "set:music:auto"),
              (mark(s["music"] == "none", "🎵 ပိတ်"), "set:music:none")]
+    bgrow = [(mark(s["bg"] == "none", "🔇 မူရင်းအသံ ပိတ် (default)"), "set:bg:none"),
+             (mark(s["bg"] != "none", "🔊 မူရင်း နောက်ခံအသံ ဖွင့်"), "set:bg:auto")]
+    langs = [(mark(s.get("lang", "my") == c, lab), f"set:lang:{c}") for c, lab in OUT_LANGS]
     qual = [(mark(s["quality"] == k, lab), f"set:quality:{k}") for k, lab in QUALITIES]
     audio = [(f"🎧 Audio-only: {'ဖွင့်' if s['audio'] else 'ပိတ်'}", "set:audio:toggle")]
     text = ("🔗 YouTube / RedNote link ကို ဒီ chat ရဲ့ စာရိုက်တဲ့ box ထဲ paste လုပ်ပြီး ပို့လိုက်ရုံပါပဲ။\n\n"
             "⚙️ ဆက်တင်\n\n"
+            f"🌐 ဘာသာစကား: {dict(OUT_LANGS)[s.get('lang', 'my')]}\n"
             f"🎙 အသံ: {s['voice']}\n🎭 ပြောပုံ: {s['style']} ({'ပြင်းထန် recap narrator' if s['style'] == 'A' else 'နွေးထွေး ဇာတ်ပြောသူ'})\n"
             f"🎵 Music: {'ပိတ်' if s['music'] == 'none' else 'ဖွင့် (auto)'}\n"
+            f"🔊 မူရင်းနောက်ခံအသံ: {'ပိတ်' if s['bg'] == 'none' else 'ဖွင့်'}\n"
             f"📺 Quality: {s['quality']}\n🎧 Audio-only: {'ဖွင့်' if s['audio'] else 'ပိတ်'}\n\n"
             "နှိပ်ပြီး ပြောင်းပါ။ နောက် job တွေကစပြီး သက်ရောက်ပါမယ်။")
-    return text, kb(voices, styles, music, qual, audio,
+    return text, kb(langs, voices, styles, music, bgrow, qual, audio,
                     [("📊 Queue", "queue"), ("🔑 Quota", "quota")])
 
 def queue_screen():
@@ -624,6 +664,113 @@ def do_describe(chat, dirid, force=False, announce=True):
         text, markup = pub_screen(chat, dirid)
         send(chat, text, markup)
 
+def risk_text(d):
+    # risk_check may shell out to yt-dlp for the licence: never let that take the screen down
+    try:
+        lv, why = publish.risk_check(d)
+    except Exception as e:
+        return f"⚪ Copyright အန္တရာယ် မစစ်နိုင်ပါ ({e})"
+    head = {"high": "🔴 Copyright အန္တရာယ် မြင့်", "medium": "🟡 Copyright အန္တရာယ် အလယ်အလတ်", "low": "🟢 Copyright အန္တရာယ် နည်း"}[lv]
+    tip = "\n👉 ပထမဆုံးတင်ရင် Unlisted အရင်ပဲ (Public ရွေးထားလည်း Unlisted ဖြစ်မယ်)။ Studio မှာ claim စစ်ပြီးမှ Public ပြောင်းပါ။"
+    return head + " (ခန့်မှန်းချက်သာ — Content ID ကို ကြိုစမ်းလို့ မရပါ)\n" + "\n".join("• " + w for w in why) + tip
+
+def do_copyright_check(chat, dirid):
+    d = job_dir(dirid)
+    mid = send(chat, "🔍 YouTube ကို မေးနေသည်…")
+    r = subprocess.run([PY, os.path.join(HERE, "publish.py"), "check", d], capture_output=True, text=True)
+    if r.returncode != 0:
+        edit(chat, mid, "❌ " + (r.stderr.strip().splitlines() or ["စစ်မရပါ"])[-1][:500])
+        return
+    out = {}
+    for l in r.stdout.splitlines():
+        k, _, v = l.partition(" ")
+        out.setdefault(k, []).append(v)
+    icon = {"ok": "✅", "bad": "🚫", "gone": "🚫"}.get(out.get("VERDICT", [""])[0], "ℹ️")
+    edit(chat, mid, f"{icon} {out.get('URL', [''])[0]}\n" + "\n".join("• " + n for n in out.get("NOTE", [])))
+
+def do_make_public(chat, dirid):
+    mid = send(chat, "🌐 Public ပြောင်းနေသည်…")
+    r = subprocess.run([PY, os.path.join(HERE, "publish.py"), "public", job_dir(dirid)], capture_output=True, text=True)
+    if r.returncode != 0:
+        edit(chat, mid, "❌ " + (r.stderr.strip().splitlines() or ["မပြောင်းရပါ"])[-1][:500])
+    else:
+        edit(chat, mid, "✅ Public ဖြစ်သွားပါပြီ\n" + r.stdout.strip().splitlines()[0][4:])
+
+# ---------- job retention ----------
+KEEP_DAYS = 7          # a finished job's files are deleted this many days after it ran
+KEEP_LAST = 1          # ...but the newest job is always kept, however old it is
+
+def job_age_days(dirid):
+    """Days since the job ran, from its own 20261213-054611_<chat> name (mtime if unparsable)."""
+    try:
+        return (time.time() - time.mktime(time.strptime(dirid[:15], "%Y%m%d-%H%M%S"))) / 86400
+    except ValueError:
+        return (time.time() - os.path.getmtime(os.path.join(JOBS_DIR, dirid))) / 86400
+
+def prune_jobs(keep_days=KEEP_DAYS, keep_last=KEEP_LAST, dry=False):
+    """Delete job folders older than keep_days, always keeping the newest keep_last.
+    Returns (removed dirids, bytes freed). A job still in the queue is never touched."""
+    try:
+        dirs = sorted(x for x in os.listdir(JOBS_DIR) if os.path.isdir(os.path.join(JOBS_DIR, x)))
+    except FileNotFoundError:
+        return [], 0
+    with STATE_LOCK:
+        queued = list(STATE["pending"]) + ([STATE["current"]] if STATE["current"] else [])
+    # a redo reads its script out of the job it redoes, so that folder has to survive too
+    busy = {j["redo"] for j in queued if j.get("redo")} | {j.get("dirid") for j in queued}
+    gone, freed = [], 0
+    for d in dirs[:-keep_last] if keep_last else dirs:
+        if d in busy or job_age_days(d) < keep_days:
+            continue
+        path = os.path.join(JOBS_DIR, d)
+        size = sum(os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(path) for f in fs
+                   if os.path.exists(os.path.join(r, f)))
+        if not dry:
+            shutil.rmtree(path, ignore_errors=True)
+        gone.append(d); freed += size
+    if gone:
+        log(f"{'would remove' if dry else 'removed'} {len(gone)} job folder(s) older than {keep_days}d, "
+            f"{freed / 1e9:.2f} GB: {', '.join(gone)}")
+    return gone, freed
+
+def prune_loop():
+    while True:
+        time.sleep(24 * 3600)
+        try:
+            prune_jobs()
+        except Exception as e:
+            log(f"job cleanup failed: {e}")
+
+def latest_dirid(chat):
+    """Newest finished job of this chat that has a video, or None."""
+    ds = sorted(x for x in os.listdir(JOBS_DIR)
+                if x.endswith(f"_{chat}") and DIRID_RE.match(x)
+                and publish.video_file(os.path.join(JOBS_DIR, x)))
+    return ds[-1] if ds else None
+
+PUB_MSG = {}        # chat -> message id of the publish screen that still has live buttons
+
+def pub_target(chat, dirid):
+    """Publish buttons always act on the newest finished recap, whatever screen they were pressed on."""
+    return latest_dirid(chat) or dirid
+
+def retire_pub_screen(chat, keep=None):
+    """Strip the buttons off the previous publish screen so only the current one is clickable."""
+    mid = PUB_MSG.get(chat)
+    if mid and mid != keep:
+        api("editMessageReplyMarkup", chat_id=chat, message_id=mid)
+    if keep:
+        PUB_MSG[chat] = keep
+    else:
+        PUB_MSG.pop(chat, None)
+
+def job_stamp(dirid):
+    """'13/12 05:46' from a job id, so a screen says which recap it acts on."""
+    try:
+        return f"{dirid[6:8]}/{dirid[4:6]} {dirid[9:11]}:{dirid[11:13]}"
+    except Exception:
+        return dirid
+
 def pub_screen(chat, dirid):
     s, d = get_s(chat), job_dir(dirid)
     info = publish._json(os.path.join(d, "publish.json")) or {}
@@ -631,34 +778,38 @@ def pub_screen(chat, dirid):
     def state(p):
         c = publish.configured(p)
         return {"ready": "✅ ချိတ်ပြီး", "login": "🔑 login လိုနေ", "setup": "⚠️ မချိတ်ရသေး"}[c]
-    lines = [f"📤 တင်မယ့် video: {info.get('title', '')}\n",
+    old = latest_dirid(chat) not in (None, dirid)
+    lines = [f"📤 တင်မယ့် video: {info.get('title', '')}",
+             f"🕒 job {job_stamp(dirid)}" + ("  ⚠️ ဒါက အဟောင်း — အသစ်က " + job_stamp(latest_dirid(chat)) if old else "  (နောက်ဆုံး)"),
+             "",
              "📝 Description:", info.get("description", "(မရှိသေး)")[:2600], "",
              f"▶️ YouTube: {state('youtube')}" + (" · တင်ပြီး " + done["youtube"][-1]["url"] if done.get("youtube") else ""),
              f"🎵 TikTok: {state('tiktok')}" + (" · တင်ပြီး " + done["tiktok"][-1]["url"] if done.get("tiktok") else ""),
-             "", "ဘယ်ကိုတင်မလဲ ရွေးပြီး 🚀 နှိပ်ပါ။"]
-    def tog(on, label, key, plat):
+             "", risk_text(d), "", "တင်မယ့် platform ရဲ့ ခလုတ်ကို နှိပ်ပါ။"]
+    def up(icon, name, plat):
         warn = "" if publish.configured(plat) == "ready" else " ⚠️"
-        return (("✓ " if on else "▫️ ") + label + warn, f"pubt:{dirid}:{key}")
+        return (f"{icon} {name} တင်{warn}", f"pub1:{dirid}:{plat}")
     privs = [(("✓ " if s["pub_priv"] == k else "") + lab, f"pubp:{dirid}:{k}") for k, lab in PRIVS]
-    picked = [n for n, on in (("YouTube", s["pub_yt"]), ("TikTok", s["pub_tt"])) if on]
-    go = "🚀 ပို့မယ်: " + (" + ".join(picked) or "— (အပေါ်မှာ ရွေးပါ)")
     setup = [(f"⚙️ {n} ချိတ်ဆက်ပုံ", f"pubsetup:{p}") for n, p in (("YouTube", "youtube"), ("TikTok", "tiktok"))
              if publish.configured(p) != "ready"]
-    rows = [[tog(s["pub_yt"], "▶️ YouTube", "yt", "youtube"), tog(s["pub_tt"], "🎵 TikTok", "tt", "tiktok")], privs,
-            [("✏️ Description ပြင်", f"pubd:{dirid}"), ("🆕 Description အသစ်", f"pubn:{dirid}")], [(go, f"pubgo:{dirid}")]]
+    rows = [privs,
+            [("✏️ Description ပြင်", f"pubd:{dirid}"), ("🆕 Description အသစ်", f"pubn:{dirid}")],
+            [up("▶️", "YouTube", "youtube")], [up("🎵", "TikTok", "tiktok")],
+            [("🚀 နှစ်ခုလုံး တင်", f"pubgo:{dirid}")]]
+    if done.get("youtube"):
+        rows.append([("🔍 Copyright စစ် (YouTube)", f"pubchk:{dirid}"), ("🌐 Public ပြောင်း", f"pubpub:{dirid}")])
     if setup:
         rows.insert(1, setup)
     return "\n".join(lines), kb(*rows)
 
-def do_publish(chat, dirid):
+def do_publish(chat, dirid, picked):
     d, s = job_dir(dirid), get_s(chat)
-    picked = [p for p, on in (("youtube", s["pub_yt"]), ("tiktok", s["pub_tt"])) if on]
     plats = [p for p in picked if publish.configured(p) == "ready"]
     for p in picked:
         if p not in plats:
-            send(chat, f"⚠️ {publish.PLATFORMS[p]} ကို မချိတ်ရသေးလို့ ကျော်လိုက်တယ်။\n\n" + SETUP_TEXT[p].format(here=HERE))
+            send(chat, f"⚠️ {publish.PLATFORMS[p]} ကို မချိတ်ရသေးပါ။\n\n" + SETUP_TEXT[p].format(here=HERE))
     if not d or not picked:
-        send(chat, "ℹ️ တင်မယ့် platform မရွေးရသေးပါ — YouTube / TikTok ခလုတ်ကို နှိပ်ပြီး ရွေးပါ")
+        send(chat, "ℹ️ တင်မယ့် platform မရွေးရသေးပါ")
         return
     if not plats:
         return
@@ -688,7 +839,8 @@ def do_publish(chat, dirid):
                     notes.append(line[5:])
             p.wait()
             if p.returncode == 0 and url:
-                edit(chat, mid, f"✅ {name} တင်ပြီးပါပြီ ({priv})\n{url}" + ("".join(f"\n⚠️ {n}" for n in notes)))
+                edit(chat, mid, f"✅ {name} တင်ပြီးပါပြီ ({priv})\n{url}" + ("".join(f"\n⚠️ {n}" for n in notes)) +
+                     ("\n\n⏳ YouTube က copyright စစ်တာ မိနစ်အနည်းငယ်ကြာတယ် — ခဏနေရင် /publish မှာ '🔍 Copyright စစ်' နှိပ်ပါ။ Studio ထဲမှာလည်း ကြည့်ပါ။" if plat == "youtube" else ""))
             else:
                 msg = next((l for l in reversed(err) if l.strip()), "unknown error").strip()
                 edit(chat, mid, f"❌ {name} တင်မရပါ\n{msg[:500]}", kb([("🔁 ပြန်စမ်း", f"pubgo:{dirid}")]))
@@ -709,12 +861,16 @@ def on_callback(cq):
         key, val = parts[1], parts[2]
         if key == "audio":
             s["audio"] = not s["audio"]
+        elif key == "lang" and val in dict(OUT_LANGS):
+            s["lang"] = val
         elif key == "voice" and val in dict(VOICES):
             s["voice"] = val
         elif key == "style" and val in dict(STYLES):
             s["style"] = val
         elif key == "music" and val in ("auto", "none"):
             s["music"] = val
+        elif key == "bg" and val in ("auto", "none"):
+            s["bg"] = val
         elif key == "quality" and val in dict(QUALITIES):
             s["quality"] = val
         save_settings()
@@ -759,6 +915,40 @@ def on_callback(cq):
         edit(chat, mid, f"🔁 ဇာတ်ညွှန်းအတူတူနဲ့ အသံပြောင်းပြီး ပြန်ထုတ်မယ်။\nပြောပုံ: {s['style']} — ဘယ်အသံနဲ့လဲ?",
              kb(*rows, [("🎭 ပြောပုံ " + ("B ကို ပြောင်း" if s["style"] == "A" else "A ကို ပြောင်း"),
                          f"redostyle:{parts[1]}")]))
+    elif act == "lang" and len(parts) == 3 and parts[2] in dict(OUT_LANGS):
+        tok = parts[1]
+        if tok not in PENDING_LANG:
+            edit(chat, mid, "⚠️ ဒီ link က ဟောင်းသွားပါပြီ — ပြန်ပို့ပါ")
+            return
+        PENDING_LANG[tok]["opts"]["lang"] = parts[2]
+        t, k = setup_screen(tok)
+        edit(chat, mid, t, k)
+    elif act == "jset" and len(parts) == 4 and parts[1] in PENDING_LANG:
+        tok, key, val = parts[1], parts[2], parts[3]
+        o = PENDING_LANG[tok]["opts"]
+        if key == "audio":
+            o["audio"] = not o["audio"]
+        elif key == "lang" and val in dict(OUT_LANGS):
+            o["lang"] = val
+        elif key == "voice" and val in dict(VOICES):
+            o["voice"] = val
+        elif key == "style" and val in dict(STYLES):
+            o["style"] = val
+        elif key == "music" and val in ("auto", "none"):
+            o["music"] = val
+        elif key == "quality" and val in dict(QUALITIES):
+            o["quality"] = val
+        t, k = setup_screen(tok)
+        edit(chat, mid, t, k)
+    elif act == "jgo" and len(parts) == 2 and parts[1] in PENDING_LANG:
+        p = PENDING_LANG.pop(parts[1])
+        s.update({k: p["opts"][k] for k in ("lang", "voice", "style", "music", "quality", "audio")})
+        save_settings()                      # these become the defaults for the next link
+        edit(chat, mid, f"⚙️ {opts_line(p['opts'])}\n{p['url']}")
+        add_job(chat, p["url"], p["opts"])
+    elif act == "jno" and len(parts) == 2:
+        PENDING_LANG.pop(parts[1], None)
+        edit(chat, mid, "❌ မလုပ်တော့ပါ")
     elif act == "redo2" and len(parts) == 3 and parts[2] in dict(VOICES):
         d = job_dir(parts[1])
         src = os.path.join(d, "source.txt") if d else ""
@@ -792,41 +982,57 @@ def on_callback(cq):
                    "• စာကြောင်း အရေအတွက် မပြောင်းရင် video အသံပါ ပြန်ထုတ်လို့ရမယ်\n• ပြင်တဲ့ စကားပြောပုံကို နောက်ဇာတ်ညွှန်းတွေအတွက် သင်ယူမယ်\n(မလုပ်တော့ရင် /cancel)")
     elif act == "pub" and len(parts) == 2 and job_dir(parts[1]):
         def _open():
-            d = job_dir(parts[1])
-            if not os.path.exists(os.path.join(d, "publish.json")):
+            dirid = pub_target(chat, parts[1])
+            if not os.path.exists(os.path.join(job_dir(dirid), "publish.json")):
                 m = send(chat, "📝 Description ရေးနေသည်…")
-                do_describe(chat, parts[1], announce=False)
+                do_describe(chat, dirid, announce=False)
                 edit(chat, m, "📝 Description ရပါပြီ")
-            t, k = pub_screen(chat, parts[1])
-            send(chat, t, k)
+            t, k = pub_screen(chat, dirid)
+            retire_pub_screen(chat, keep=send(chat, t, k))
         threading.Thread(target=_open, daemon=True).start()
-    elif act == "pubt" and len(parts) == 3 and job_dir(parts[1]) and parts[2] in ("yt", "tt"):
-        s["pub_" + parts[2]] = not s["pub_" + parts[2]]
-        save_settings()
-        t, k = pub_screen(chat, parts[1])
-        edit(chat, mid, t, k)
     elif act == "pubp" and len(parts) == 3 and job_dir(parts[1]) and parts[2] in dict(PRIVS):
         s["pub_priv"] = parts[2]
         save_settings()
-        t, k = pub_screen(chat, parts[1])
-        edit(chat, mid, t, k)
+        def _redraw():
+            t, k = pub_screen(chat, pub_target(chat, parts[1]))
+            edit(chat, mid, t, k)
+        threading.Thread(target=_redraw, daemon=True).start()
     elif act == "pubsetup" and len(parts) == 2 and parts[1] in publish.PLATFORMS:
         send(chat, SETUP_TEXT[parts[1]].format(here=HERE))
     elif act == "pubd" and len(parts) == 2 and job_dir(parts[1]):
-        PENDING_DESC[chat] = parts[1]
-        info = publish._json(os.path.join(job_dir(parts[1]), "publish.json")) or {}
+        PENDING_DESC[chat] = pub_target(chat, parts[1])
+        info = publish._json(os.path.join(job_dir(PENDING_DESC[chat]), "publish.json")) or {}
         send(chat, "✏️ Description အသစ်ကို စာအဖြစ် ရိုက်ပို့ပါ (လက်ရှိကို copy ကူးပြင်လို့ရတယ်):\n\n" + info.get("description", "") +
              "\n\n(မလုပ်တော့ရင် /cancel)")
     elif act == "pubn" and len(parts) == 2 and job_dir(parts[1]):
         def _regen():
+            dirid = pub_target(chat, parts[1])
             m = send(chat, "🆕 Description အသစ် ရေးနေသည်…")
-            do_describe(chat, parts[1], force=True, announce=False)
+            do_describe(chat, dirid, force=True, announce=False)
             edit(chat, m, "🆕 Description အသစ် ရပါပြီ")
-            t, k = pub_screen(chat, parts[1])
-            send(chat, t, k)
+            t, k = pub_screen(chat, dirid)
+            retire_pub_screen(chat, keep=send(chat, t, k))
         threading.Thread(target=_regen, daemon=True).start()
+    elif act == "pubpub" and len(parts) == 2 and job_dir(parts[1]):
+        send(chat, "🌐 Public ပြောင်းမှာ သေချာလား?\nYouTube Studio > Content > video > Restrictions မှာ copyright claim မရှိတာ ကိုယ်တိုင် အရင်စစ်ပြီးပြီလား။ "
+                   "Public ဖြစ်ရင် လူတိုင်း မြင်ရမယ်၊ claim ကျရင် video တစ်ခုလုံး ပိတ်ခံရနိုင်တယ်။",
+             kb([("✅ ပြန်စစ်ပြီးပြီ၊ Public ပြောင်း", f"pubpubgo:{parts[1]}"), ("❌ မပြောင်းသေးဘူး", "cancelmsg")]))
+    elif act == "pubpubgo" and len(parts) == 2 and job_dir(parts[1]):
+        threading.Thread(target=do_make_public, args=(chat, parts[1]), daemon=True).start()
+    elif act == "pubchk" and len(parts) == 2 and job_dir(parts[1]):
+        threading.Thread(target=do_copyright_check, args=(chat, parts[1]), daemon=True).start()
+    elif act == "pub1" and len(parts) == 3 and job_dir(parts[1]) and parts[2] in publish.PLATFORMS:
+        tgt = pub_target(chat, parts[1])
+        if tgt != parts[1]:
+            send(chat, f"ℹ️ ခလုတ်အဟောင်းကို နှိပ်မိလို့ နောက်ဆုံး recap ({job_stamp(tgt)}) ကို တင်ပါမယ်")
+        threading.Thread(target=do_publish, args=(chat, tgt, [parts[2]]), daemon=True).start()
     elif act == "pubgo" and len(parts) == 2 and job_dir(parts[1]):
-        threading.Thread(target=do_publish, args=(chat, parts[1]), daemon=True).start()
+        tgt = pub_target(chat, parts[1])
+        if tgt != parts[1]:
+            send(chat, f"ℹ️ ခလုတ်အဟောင်းကို နှိပ်မိလို့ နောက်ဆုံး recap ({job_stamp(tgt)}) ကို တင်ပါမယ်")
+        threading.Thread(target=do_publish, args=(chat, tgt, ["youtube", "tiktok"]), daemon=True).start()
+    elif act == "cancelmsg":
+        edit(chat, mid, "❌ မလုပ်တော့ပါ")
     elif act == "hd" and len(parts) == 2:
         threading.Thread(target=do_hd, args=(chat, parts[1]), daemon=True).start()
 
@@ -884,7 +1090,10 @@ def handle(msg):
     elif cmd == "/publish":
         ds = sorted(x for x in os.listdir(JOBS_DIR) if x.endswith(f"_{chat}") and DIRID_RE.match(x) and publish.video_file(os.path.join(JOBS_DIR, x)))
         if ds:
-            threading.Thread(target=lambda: (do_describe(chat, ds[-1], announce=False), send(chat, *pub_screen(chat, ds[-1]))), daemon=True).start()
+            def _pub():
+                do_describe(chat, ds[-1], announce=False)
+                retire_pub_screen(chat, keep=send(chat, *pub_screen(chat, ds[-1])))
+            threading.Thread(target=_pub, daemon=True).start()
         else:
             send(chat, "ℹ️ တင်ဖို့ ပြီးသွားတဲ့ job မရှိသေးပါ")
     elif cmd == "/queue":
@@ -925,7 +1134,7 @@ def handle(msg):
         urls = list(dict.fromkeys(u.rstrip(").,;]") for u in URL_RE.findall(text) if SUPPORTED_RE.search(u)))
         if urls:
             for u in urls:
-                add_job(chat, u, s)
+                ask_lang(chat, u)
         else:
             send(chat, "❌ YouTube (သို့) RedNote link တစ်ခု ပို့ပေးပါ။\n\n" + HELP)
 
@@ -949,6 +1158,8 @@ def main():
                      "Deactivate that workflow, or rerun with --takeover.")
     api("setMyCommands", commands=[{"command": c, "description": d} for c, d in COMMANDS])
     os.makedirs(JOBS_DIR, exist_ok=True)
+    prune_jobs()
+    threading.Thread(target=prune_loop, daemon=True).start()
     try:
         leftover = json.load(open(QUEUE_FILE))
     except Exception:
