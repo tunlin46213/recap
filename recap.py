@@ -1997,7 +1997,7 @@ def render(video, narration, total, spans, anchors, cues, out, title="", names=(
         v = "[v2]"
     graph.append(f"{v}subtitles='{esc(ass)}'[v]")
     graph.append(f"[1:a]aformat=sample_rates=48000:channel_layouts=stereo,"
-                 f"adelay={int(HOOK_SEC*1000)}:all=1,apad=whole_dur={end:.3f},asplit=2[nar][sc]")
+                 f"adelay={int(HOOK_SEC*1000)}:all=1,apad=whole_dur={end:.3f}[nar]")
     if has_audio:
         graph.append(f"[0:a]aformat=sample_rates=48000:channel_layouts=stereo,apad=whole_dur={end:.3f},"
                      f"atrim=0:{end:.3f}[bg0]")
@@ -2015,12 +2015,12 @@ def render(video, narration, total, spans, anchors, cues, out, title="", names=(
         graph.append("[bg0][mu]amix=inputs=2:duration=first:normalize=0[bg]")
     else:
         graph.append("[bg0]anull[bg]")
-    graph += [
-        # gentle ducking: background sits ~6-8 dB lower under the voice, comes back in pauses
-        "[bg][sc]sidechaincompress=threshold=0.05:ratio=4:attack=20:release=250[bgd]",
-        "[bgd][nar]amix=inputs=2:duration=longest:normalize=0,"
-        "loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000[a]",
-    ]
+    # No sidechain ducking: in ffmpeg 9.0.2 sidechaincompress emits a second run of frames at EOF
+    # when the graph also filters video, all stamped around the same instant, and the player stops
+    # there - the last seconds of narration and the outro music went silent. The music already sits
+    # ~9 dB under the voice, so the mix holds up without it.
+    graph.append("[bg][nar]amix=inputs=2:duration=longest:normalize=0,"
+                 "loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000[a]")
     master = os.path.join(os.path.dirname(out), "recap_hd.mp4") if max_mb else out
     log(f"HD master {W}x{H}, CRF {HD_CRF}")
     run(["ffmpeg", "-y", *inputs, "-filter_complex", ";".join(graph),
@@ -2028,7 +2028,11 @@ def render(video, narration, total, spans, anchors, cues, out, title="", names=(
          "-c:v", "libx264", "-preset", "medium", "-crf", str(HD_CRF), "-c:a", "aac", "-b:a", "192k",
          "-pix_fmt", "yuv420p", "-movflags", "+faststart", master])
     log(f"done: {master} ({os.path.getsize(master)/1e6:.1f} MB, {end/60:.1f} min)")
-    if max_mb:  # Telegram copy from the master (bots can send at most 50MB)
+    if max_mb and os.path.getsize(master) <= max_mb * 1e6:
+        # the master already fits: re-encoding it to a fixed bitrate only made a bigger, worse file
+        shutil.copyfile(master, out)
+        log(f"done: {out} ({os.path.getsize(out)/1e6:.1f} MB — the HD master already fits, sent as is)")
+    elif max_mb:  # Telegram copy from the master (bots can send at most 50MB)
         audio_k = 96
         video_k = max(int(max_mb * 8 * 1000 * 0.93 / max(end, 1) - audio_k), 120)
         tw, th = (1280, 720) if video_k >= 1500 else (854, 480)
