@@ -1996,13 +1996,16 @@ def render(video, narration, total, spans, anchors, cues, out, title="", names=(
                      f"enable='gte(t,{outro_t0})'[v2]")
         v = "[v2]"
     graph.append(f"{v}subtitles='{esc(ass)}'[v]")
-    graph.append(f"[1:a]aformat=sample_rates=48000:channel_layouts=stereo,"
-                 f"adelay={int(HOOK_SEC*1000)}:all=1,apad=whole_dur={end:.3f}[nar]")
+    # The audio is mixed on its own below, so this list is kept separate from the video filters.
+    agraph = []
+    agraph.append(f"[1:a]aformat=sample_rates=48000:channel_layouts=stereo,"
+                  f"adelay={int(HOOK_SEC*1000)}:all=1,apad=pad_dur={OUTRO_SEC + 1:.3f},"
+                  f"atrim=0:{end:.3f}[nar]")
     if has_audio:
-        graph.append(f"[0:a]aformat=sample_rates=48000:channel_layouts=stereo,apad=whole_dur={end:.3f},"
-                     f"atrim=0:{end:.3f}[bg0]")
+        agraph.append(f"[0:a]aformat=sample_rates=48000:channel_layouts=stereo,apad=whole_dur={end:.3f},"
+                      f"atrim=0:{end:.3f}[bg0]")
     else:
-        graph.append(f"anullsrc=r=48000:cl=stereo,atrim=0:{end:.3f}[bg0]")
+        agraph.append(f"anullsrc=r=48000:cl=stereo,atrim=0:{end:.3f}[bg0]")
     if mfile:
         inputs += ["-stream_loop", "-1", "-i", mfile]
         mi = idx
@@ -2010,21 +2013,32 @@ def render(video, narration, total, spans, anchors, cues, out, title="", names=(
         m_target = -25.0 if (not use_bg or bg_lufs < -40 or silent_frac > 0.12) else -32.0
         m_gain = max(-30.0, min(10.0, m_target - m_lufs))
         log(f"music bed level: {m_target:.0f} LUFS ({'main background' if m_target > -30 else 'subtle, under the original score'})")
-        graph.append(f"[{mi}:a]volume={m_gain:.1f}dB,aformat=sample_rates=48000:channel_layouts=stereo,"
-                     f"atrim=0:{end:.3f},afade=t=in:d=1.5,afade=t=out:st={end-3:.3f}:d=3[mu]")
-        graph.append("[bg0][mu]amix=inputs=2:duration=first:normalize=0[bg]")
+        agraph.append(f"[{mi}:a]volume={m_gain:.1f}dB,aformat=sample_rates=48000:channel_layouts=stereo,"
+                      f"atrim=0:{end:.3f},afade=t=in:d=1.5,afade=t=out:st={end-3:.3f}:d=3[mu]")
+        agraph.append("[bg0][mu]amix=inputs=2:duration=first:normalize=0[bg]")
     else:
-        graph.append("[bg0]anull[bg]")
-    # No sidechain ducking: in ffmpeg 9.0.2 sidechaincompress emits a second run of frames at EOF
-    # when the graph also filters video, all stamped around the same instant, and the player stops
-    # there - the last seconds of narration and the outro music went silent. The music already sits
+        agraph.append("[bg0]anull[bg]")
+    # No sidechain ducking: in ffmpeg 9.0.2 sidechaincompress emits a second run of frames at EOF,
+    # all stamped at nearly the same instant, and the player stops there. The music already sits
     # ~9 dB under the voice, so the mix holds up without it.
-    graph.append("[bg][nar]amix=inputs=2:duration=longest:normalize=0,"
-                 "loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000[a]")
+    agraph.append("[bg][nar]amix=inputs=2:duration=longest:normalize=0,"
+                  "loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000[a]")
+
+    # Mix the audio on its own. Sharing one graph with the video filters made ffmpeg lose the last
+    # ~3 s of samples and stretch the remaining timestamps to fill -t, so the sound drifted behind
+    # the picture; a separate pass comes out the exact length every time.
+    mix = os.path.join(workdir, "mix.wav")
+    run(["ffmpeg", "-y", "-v", "error", *inputs, "-filter_complex", ";".join(agraph),
+         "-map", "[a]", "-t", f"{end:.3f}", "-c:a", "pcm_s16le", mix])
+    got = media_info(mix)["dur"]
+    if abs(got - end) > 0.3:
+        log(f"WARNING: the audio mix came out {got:.1f}s for a {end:.1f}s video")
+
     master = os.path.join(os.path.dirname(out), "recap_hd.mp4") if max_mb else out
     log(f"HD master {W}x{H}, CRF {HD_CRF}")
-    run(["ffmpeg", "-y", *inputs, "-filter_complex", ";".join(graph),
-         "-map", "[v]", "-map", "[a]", "-t", f"{end:.3f}", "-r", str(FPS),
+    vin = [x for x in inputs]
+    run(["ffmpeg", "-y", *vin, "-i", mix, "-filter_complex", ";".join(graph),
+         "-map", "[v]", "-map", f"{idx if not mfile else mi + 1}:a", "-t", f"{end:.3f}", "-r", str(FPS),
          "-c:v", "libx264", "-preset", "medium", "-crf", str(HD_CRF), "-c:a", "aac", "-b:a", "192k",
          "-pix_fmt", "yuv420p", "-movflags", "+faststart", master])
     log(f"done: {master} ({os.path.getsize(master)/1e6:.1f} MB, {end/60:.1f} min)")
