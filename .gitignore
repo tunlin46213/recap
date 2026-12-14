@@ -33,3 +33,4 @@ RecapMaster-*.md
 sources/
 .job_timing.json
 .voice_cps.json
+.bot_users.json

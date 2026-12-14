@@ -44,7 +44,40 @@ API_BASE = (os.environ.get("TELEGRAM_API_BASE", "").strip() or
 LOCAL = not API_BASE.startswith("https://api.telegram.org")
 API = f"{API_BASE}/bot{TOKEN}"
 MAX_MB = 1900 if LOCAL else 48   # cloud Bot API: 50 MB upload limit
-ALLOWED = {int(x) for x in os.environ.get("ALLOWED_CHAT_IDS", "6236863160").split(",") if x.strip()}
+# ALLOWED_CHAT_IDS are the admins: they may use the bot and hand access to others with /allow.
+ADMINS = {int(x) for x in os.environ.get("ALLOWED_CHAT_IDS", "6236863160").split(",") if x.strip()}
+USERS_FILE = os.path.join(HERE, ".bot_users.json")
+
+ROLES = {"member": "👤 member — recap လုပ်လို့ရ၊ တင်လို့ မရ",
+         "publisher": "⭐ publisher — recap လုပ်ပြီး channel ပေါ် တင်လို့ရ"}
+
+def guests():
+    """Chat ids an admin has let in: {id: {"name": str, "role": "member"|"publisher"}}."""
+    try:
+        raw = json.load(open(USERS_FILE))
+    except Exception:
+        return {}
+    out = {}
+    for k, v in raw.items():
+        if isinstance(v, str):                 # the first version stored just a name
+            v = {"name": v, "role": "member"}
+        v.setdefault("name", str(k))
+        v.setdefault("role", "member")
+        out[int(k)] = v
+    return out
+
+def save_guests(d):
+    json.dump({str(k): v for k, v in d.items()}, open(USERS_FILE, "w"), ensure_ascii=False)
+
+def may_use(chat):
+    return chat in ADMINS or chat in guests()
+
+def role_of(chat):
+    return "admin" if chat in ADMINS else (guests().get(chat) or {}).get("role")
+
+def can_publish(chat):
+    """Publishing spends the owner's YouTube account, so it is not given out with mere access."""
+    return role_of(chat) in ("admin", "publisher")
 
 URL_RE = re.compile(r"https?://\S+")
 SUPPORTED_RE = re.compile(r"youtube\.com|youtu\.be|xhslink\.com|xiaohongshu\.com|rednote\.com|xhs\.cn")
@@ -323,7 +356,8 @@ def deliver(chat, outdir, dirid, o, mins):
         caption += "\n🎵 " + open(mpath).read().strip()
     buttons = kb([("🔁 အသံပြောင်း ပြန်ထုတ်", f"redo:{dirid}"), ("🖼 Thumbnail ပြောင်း", f"thumb:{dirid}")],
                  [("✨ AI Thumbnail", f"aithumb:{dirid}"), ("📥 HD ဖိုင်", f"hd:{dirid}")],
-                 [("✏️ ဇာတ်ညွှန်းပြင်", f"fixs:{dirid}"), ("📤 YouTube/TikTok တင်", f"pub:{dirid}")])
+                 [("✏️ ဇာတ်ညွှန်းပြင်", f"fixs:{dirid}")]
+                 + ([("📤 YouTube/TikTok တင်", f"pub:{dirid}")] if can_publish(chat) else []))
     if os.path.exists(video):
         if not send_file("sendVideo", "video", chat, video, caption, buttons):
             send(chat, "⚠️ Video ပို့မရပါ (size ကြီးလွန်းနိုင်) — mp3 ပို့ပေးမယ်။")
@@ -394,6 +428,7 @@ def worker():
             JOBS.task_done()
 
 PENDING_LANG = {}      # token -> (chat, url); the language buttons shown for a pasted link
+PENDING_NAME = {}      # chat -> display name, learned when someone is turned away at the door
 
 def ask_lang(chat, url):
     """A link was pasted: pick the language, then the voice and the rest, before the job starts."""
@@ -401,6 +436,25 @@ def ask_lang(chat, url):
     PENDING_LANG[tok] = {"chat": chat, "url": url, "opts": dict(get_s(chat))}
     rows = [[(lab, f"lang:{tok}:{code}") for code, lab in OUT_LANGS]]
     send(chat, f"🌐 ဘယ်ဘာသာစကားနဲ့ recap လုပ်မလဲ?\n{url}", kb(*rows))
+
+def users_screen():
+    g = guests()
+    icon = {"publisher": "⭐", "member": "👤"}
+    lines = ["👥 သုံးခွင့်ရှိသူများ\n"]
+    lines += [f"👑 {i} — admin" for i in sorted(ADMINS)]
+    lines += [f"{icon[v['role']]} {v['name']} — {i} ({v['role']})"
+              for i, v in sorted(g.items(), key=lambda kv: str(kv[1]['name']))]
+    if not g:
+        lines.append("ဧည့်သည် မရှိသေးပါ")
+    lines.append("\n" + "\n".join(ROLES.values()))
+    lines.append("\nလူအသစ် ထည့်ဖို့: သူ့ကို bot ဆီ စာပို့ခိုင်းပါ — ✅ ခလုတ် ရောက်လာပါမယ်")
+    rows = []
+    for i, v in sorted(g.items(), key=lambda kv: str(kv[1]["name"])):
+        nxt = "member" if v["role"] == "publisher" else "publisher"
+        rows.append([(f"{icon[nxt]} {str(v['name'])[:12]} → {nxt}", f"role:{i}:{nxt}"),
+                     (f"🚫 ပိတ်", f"deny:{i}")])
+    rows.append([("🔄 Refresh", "users")])
+    return "\n".join(lines), kb(*rows)
 
 def bank_screen():
     """What narration examples the script writer can imitate, per language."""
@@ -949,10 +1003,20 @@ def on_callback(cq):
     chat = msg.get("chat", {}).get("id")
     mid = msg.get("message_id")
     api("answerCallbackQuery", callback_query_id=cq["id"])
-    if chat not in ALLOWED:
+    who = msg.get("from") or {}
+    name = " ".join(x for x in (who.get("first_name"), who.get("last_name")) if x) \
+        or who.get("username") or str(chat)
+    g = guests()
+    if chat in g and g[chat].get("name") != name:   # the list showed bare ids until they wrote
+        g[chat]["name"] = name
+        save_guests(g)
+    if not may_use(chat):
         return
     parts = (cq.get("data") or "").split(":")
     act = parts[0]
+    if act.startswith("pub") and not can_publish(chat):
+        send(chat, "⛔ YouTube/TikTok တင်ခွင့် မရှိပါ — channel ပိုင်ရှင်ကို တောင်းပါ")
+        return
     s = get_s(chat)
     if act == "set" and len(parts) == 3:
         key, val = parts[1], parts[2]
@@ -1130,6 +1194,36 @@ def on_callback(cq):
         if tgt != parts[1]:
             send(chat, f"ℹ️ ခလုတ်အဟောင်းကို နှိပ်မိလို့ နောက်ဆုံး recap ({job_stamp(tgt)}) ကို တင်ပါမယ်")
         threading.Thread(target=do_publish, args=(chat, tgt, ["youtube", "tiktok"]), daemon=True).start()
+    elif act in ("allow", "deny") and len(parts) == 2 and parts[1].lstrip("-").isdigit():
+        if chat not in ADMINS:
+            return
+        who, g = int(parts[1]), guests()
+        if act == "allow":
+            g[who] = {"name": PENDING_NAME.get(who, str(who)), "role": "member"}
+            save_guests(g)
+            edit(chat, mid, f"✅ {g[who]['name']} ({who}) ကို သုံးခွင့် ပေးလိုက်ပြီ (member)")
+            send(who, "✅ bot ကို သုံးခွင့် ရပါပြီ။ YouTube (သို့) RedNote link ပို့လိုက်ပါ။\n\n" + HELP)
+        else:
+            g.pop(who, None)
+            save_guests(g)
+            edit(chat, mid, f"🚫 {who} ကို ပိတ်လိုက်ပြီ")
+    elif act == "role" and len(parts) == 3 and parts[1].lstrip("-").isdigit() and parts[2] in ROLES:
+        if chat not in ADMINS:
+            return
+        g = guests()
+        who = int(parts[1])
+        if who in g:
+            g[who]["role"] = parts[2]
+            save_guests(g)
+            send(who, f"ℹ️ သင့်အဆင့် {parts[2]} ဖြစ်သွားပါပြီ။\n"
+                      + ("YouTube/TikTok တင်လို့ ရပါပြီ။" if parts[2] == "publisher"
+                         else "YouTube/TikTok တင်ခွင့် မရှိတော့ပါ။"))
+        t, k = users_screen()
+        edit(chat, mid, t, k)
+    elif act == "users":
+        if chat in ADMINS:
+            t, k = users_screen()
+            edit(chat, mid, t, k)
     elif act == "cancelmsg":
         edit(chat, mid, "❌ မလုပ်တော့ပါ")
     elif act == "hd" and len(parts) == 2:
@@ -1141,9 +1235,15 @@ def handle(msg):
         return
     chat = msg["chat"]["id"]
     text = (msg.get("text") or msg.get("caption") or "").strip()
-    if chat not in ALLOWED:
+    if not may_use(chat):
         log(f"blocked chat {chat}: {text[:60]!r}")
         send(chat, f"⛔ ဒီ bot ကို သုံးခွင့်မရှိပါ။ (chat id: {chat})")
+        PENDING_NAME[chat] = name
+        for a_id in sorted(ADMINS):      # tell the owner, with a button to let them in
+            send(a_id, f"🔔 bot ကို သုံးဖို့ တောင်းဆိုမှု\n\n👤 {name}"
+                       + (f"\n🔗 @{who['username']}" if who.get("username") else "")
+                       + f"\n🆔 {chat}",
+                 kb([(f"✅ ခွင့်ပြု", f"allow:{chat}"), ("❌ လျစ်လျူရှု", "cancelmsg")]))
         return
     cmd = text.split()[0].split("@")[0].lower() if text.startswith("/") else ""
     s = get_s(chat)
@@ -1186,6 +1286,8 @@ def handle(msg):
             threading.Thread(target=do_aithumb_options, args=(chat, ds[-1]), daemon=True).start()
         else:
             send(chat, "ℹ️ AI Thumbnail လုပ်ဖို့ ပြီးသွားတဲ့ job မရှိသေးပါ")
+    elif cmd == "/publish" and not can_publish(chat):
+        send(chat, "⛔ YouTube/TikTok တင်ခွင့် မရှိပါ — channel ပိုင်ရှင်ကို တောင်းပါ")
     elif cmd == "/publish":
         ds = sorted(x for x in os.listdir(JOBS_DIR) if x.endswith(f"_{chat}") and DIRID_RE.match(x) and publish.video_file(os.path.join(JOBS_DIR, x)))
         if ds:
@@ -1216,6 +1318,32 @@ def handle(msg):
     elif cmd == "/audio":
         s["audio"] = not s["audio"]; save_settings()
         send(chat, "🔊 audio-only: " + ("ON (mp3 + srt)" if s["audio"] else "OFF (video)"))
+    elif cmd in ("/users", "/allow", "/deny"):
+        if chat not in ADMINS:
+            send(chat, "⛔ ဒီ command က admin အတွက်ပါ")
+            return
+        arg = text.split()[1] if len(text.split()) > 1 else ""
+        if cmd in ("/allow", "/deny") and not arg.lstrip("-").isdigit():
+            send(chat, "👥 လူတစ်ယောက်ကို သုံးခွင့် ပေးနည်း\n\n"
+                       "၁။ သူ့ကို @recaptl_bot ဆီ စာတစ်ကြောင်း ပို့ခိုင်းပါ\n"
+                       "၂။ သင့်ဆီကို သူ့နာမည်နဲ့ ✅ ခလုတ် ရောက်လာပါမယ်\n"
+                       "၃။ ခလုတ် နှိပ်လိုက်ရုံပါပဲ\n\n"
+                       "chat id သိပြီးသားဆိုရင် တိုက်ရိုက်လည်း ရပါတယ်:\n"
+                       f"{cmd} 123456789", kb([("👥 စာရင်း ကြည့်", "users")]))
+            return
+        g = guests()
+        if cmd == "/allow":
+            g.setdefault(int(arg), {"name": arg, "role": "member"})
+            save_guests(g)
+            ok = send(int(arg), "✅ bot ကို သုံးခွင့် ရပါပြီ။\n\n" + HELP)
+            send(chat, f"✅ {arg} ကို သုံးခွင့် ပေးလိုက်ပြီ"
+                 + ("" if ok else "\n⚠️ သူ့ဆီ စာမပို့နိုင်ပါ — bot ကို သူ အရင် /start နှိပ်ဖို့ လိုပါတယ်"))
+        elif cmd == "/deny":
+            g.pop(int(arg), None)
+            save_guests(g)
+            send(chat, f"🚫 {arg} ကို ပိတ်လိုက်ပြီ")
+        t, k = users_screen()
+        send(chat, t, k)
     elif cmd == "/bank":
         send(chat, bank_screen())
     elif cmd == "/status":
@@ -1241,13 +1369,14 @@ def handle(msg):
 COMMANDS = [("publish", "YouTube/TikTok တင်"), ("aithumb", "AI Thumbnail ထုတ်"),
             ("menu", "ဆက်တင် ပြောင်း"), ("queue", "Queue ကြည့်/ဖျက်"),
             ("cancel", "Job ရပ်"), ("quota", "Quota အခြေအနေ"),
-            ("bank", "Style bank အခြေအနေ"), ("status", "အကျဉ်းချုပ်"), ("help", "အကူအညီ")]
+            ("bank", "Style bank အခြေအနေ"), ("users", "သုံးခွင့်ရှိသူများ"),
+            ("status", "အကျဉ်းချုပ်"), ("help", "အကူအညီ")]
 
 def main():
     me = api("getMe")
     if not me.get("ok"):
         sys.exit(f"Bad token: {me}")
-    log(f"bot: @{me['result']['username']}  allowed chats: {sorted(ALLOWED)}  "
+    log(f"bot: @{me['result']['username']}  admins: {sorted(ADMINS)}  guests: {sorted(guests())}  "
         f"api: {'LOCAL ' + API_BASE + ' (HD, 2GB uploads)' if LOCAL else 'cloud (48MB uploads)'}")
     hook = api("getWebhookInfo").get("result", {}).get("url")
     if hook:

@@ -1743,9 +1743,13 @@ def ass_header(W, H, styles):
             "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n" + "".join(styles) +
             "\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
 
-def style(name, font, size, colour, outline, shadow, align, margin_v, margin_lr=20):
-    return (f"Style: {name},{font},{size},{colour},&H000000FF,&H00000000,&H96000000,"
-            f"-1,0,0,0,100,100,0,0,1,{outline},{shadow},{align},{margin_lr},{margin_lr},{margin_v},1\n")
+def style(name, font, size, colour, outline, shadow, align, margin_v, margin_lr=20, box=False):
+    """box=True draws the text on a tinted plate (BorderStyle 3), which keeps it readable over a
+    bright or busy frame; `outline` then sets the padding around the glyphs instead of a stroke."""
+    return (f"Style: {name},{font},{size},{colour},&H000000FF,&H00000000,"
+            f"{'&H60000000' if box else '&H96000000'},"
+            f"-1,0,0,0,100,100,0,0,{3 if box else 1},{outline},{shadow},{align},"
+            f"{margin_lr},{margin_lr},{margin_v},1\n")
 
 def highlight(text, names):
     for nm in sorted(names, key=len, reverse=True):
@@ -1757,7 +1761,7 @@ def write_ass(path, cues, W, H, band, offset, title, outro_t0, end, names, brand
     two_lines = fs * 1.9
     margin_v = int(max(H * 0.02, (band - two_lines) / 2)) if band else int(H * 0.06)
     fn, fb = LANG["font"], LANG["font_bold"]
-    styles = [style("Sub", fn, fs, "&H00FFFFFF", max(2, round(H / 160)), 1, 2, margin_v),
+    styles = [style("Sub", fn, fs, "&H00FFFFFF", max(6, round(H / 60)), 0, 2, margin_v, box=True),
               style("Title", fb, round(H * 0.13), YELLOW, max(3, round(H / 110)),
                     2, 5, 0, int(W * 0.06)),
               style("Small", fn, round(H * 0.07), "&H00FFFFFF", 2, 1, 2, int(H * 0.10))]
@@ -1863,6 +1867,59 @@ def make_thumbnail(video, t, crop_vf, title, brand, out, workdir):
 
 def esc(p):
     return p.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
+
+def detect_bands(video, dur, n=24):
+    """Where a source has burned-in captions, a watermark or letterbox bars, as (top%, bottom%).
+
+    Those sit on the same rows in every frame and are full of small hard edges, while real scenery
+    moves and is mostly smooth, so an edge-density profile averaged over the video spikes exactly
+    on them. A fixed guess per site cannot work: the same site serves 9:16 and 16:9 posts whose
+    caption line lands at different heights.
+    """
+    h = media_info(video)["h"]
+    if not h:
+        return 0.0, 0.0
+    acc, got = [0.0] * h, 0
+    for i in range(n):
+        t = dur * (0.08 + 0.84 * i / max(n - 1, 1))
+        d = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{t:.2f}", "-i", video, "-frames:v", "1",
+                            "-vf", f"format=gray,edgedetect=low=0.25:high=0.45,scale=1:{h}:flags=area",
+                            "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True).stdout
+        if len(d) < h:
+            continue
+        for y in range(h):
+            acc[y] += d[y] / 255
+        got += 1
+    if got < 4:
+        log("band check: too few frames readable - cropping nothing")
+        return 0.0, 0.0
+    rows = [a / got for a in acc]
+    mid = sorted(rows[int(h * .2):int(h * .8)])
+    thr = max(mid[len(mid) // 2] * 5, 0.010)
+    min_len, min_peak = max(3, int(h * .004)), max(thr * 3, 0.03)
+
+    def runs(lo, hi):
+        out, s = [], None
+        for y in range(lo, hi):
+            if rows[y] > thr:
+                s = y if s is None else s
+            elif s is not None:
+                out.append((s, y))
+                s = None
+        if s is not None:
+            out.append((s, hi))
+        return [(a, b) for a, b in out if b - a >= min_len and max(rows[a:b]) >= min_peak]
+
+    pad = int(h * .012)
+    top, bot = runs(0, int(h * .35)), runs(int(h * .55), h)
+    ct = min((top[-1][1] + pad) / h * 100, 20.0) if top else 0.0
+    cb = min((h - bot[0][0] + pad) / h * 100, 38.0) if bot else 0.0
+    if ct + cb > 45:
+        cb = max(0.0, 45 - ct)
+    where = ", ".join(f"y{a}-{b}" for a, b in top + bot)
+    log(f"band check: top {ct:.1f}% / bottom {cb:.1f}%"
+        + (f" (burned-in rows {where})" if where else " - nothing burned in"))
+    return ct, cb
 
 def crop_filter(cover_top, cover_bottom):
     ct, cb = cover_top / 100, cover_bottom / 100
@@ -2110,9 +2167,9 @@ def main():
     ap.add_argument("--out", default=os.path.join(HERE, "recap_out"), help="output dir")
     ap.add_argument("--keep", action="store_true", help="keep temp working files")
     ap.add_argument("--cover-top", type=float, default=None,
-                    help="crop off top N%% (watermark). Default: 12 for RedNote, 0 otherwise")
+                    help="crop off top N%% (watermark). Default: measured from the video")
     ap.add_argument("--cover-bottom", type=float, default=None,
-                    help="crop off bottom N%% (original subtitles). Default: 22 for RedNote, 0 otherwise")
+                    help="crop off bottom N%% (original subtitles). Default: measured from the video")
     ap.add_argument("--bg", choices=["auto", "cut", "orig", "none"], default="none",
                     help="background audio: auto/cut = original with centre speech removed; "
                          "orig = original as is; none = voice only")
@@ -2148,10 +2205,6 @@ def main():
     is_rednote = bool(re.search(REDNOTE_RE, args.source))
     if not args.lang and is_rednote:
         args.lang = "zh"
-    if args.cover_top is None:
-        args.cover_top = 12.0 if is_rednote else 0.0
-    if args.cover_bottom is None:
-        args.cover_bottom = 22.0 if is_rednote else 0.0
     voice = LANG["edge"][1 if args.female else 0]
     global TTS_CHARS_PER_SEC
     engine = args.tts if args.tts != "auto" else ("gemini" if gemini_key() else "edge")
@@ -2170,6 +2223,10 @@ def main():
         video = get_video(args.source, workdir)
         src_dur = media_info(video)["vdur"]
         log(f"source length: {src_dur/60:.1f} min")
+        if args.cover_top is None or args.cover_bottom is None:
+            ct, cb = detect_bands(video, src_dur)
+            args.cover_top = ct if args.cover_top is None else args.cover_top
+            args.cover_bottom = cb if args.cover_bottom is None else args.cover_bottom
         src_dur = max(1.0, content_end(video, src_dur, crop_filter(args.cover_top, args.cover_bottom)) - 0.3)
         if args.script:
             marked = open(args.script).read()
