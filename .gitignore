@@ -37,3 +37,4 @@ sources/
 .voice_cps.json
 .bot_users.json
 .scout_seen.json
+.bot_ideas.json

@@ -681,9 +681,13 @@ def do_ideas(chat, q):
         edit(chat, mid, "ဘာမှ မတွေ့ပါ — တခြား စကားလုံးနဲ့ စမ်းကြည့်ပါ (ဥပမာ /ideas noir)")
         return
     IDEAS[chat] = rows
+    on = ideas_subscribed(chat)
     edit(chat, mid, f"💡 '{q}' — {len(rows)} ခု\n\n"
                     "🟢 Public domain — လုံခြုံတယ်\n"
-                    "🟡 တင်သူက CC မှတ်ထားတာ — channel က တကယ့် studio ဟုတ်မဟုတ် ကြည့်ပါ")
+                    "🟡 တင်သူက CC မှတ်ထားတာ — channel က တကယ့် studio ဟုတ်မဟုတ် ကြည့်ပါ\n\n"
+                    + (f"🔔 နေ့စဉ် {ideas_cfg()['hour']}:00 မှာ အလိုလို ပို့ပေးနေပါတယ်" if on
+                       else "🔕 နေ့စဉ် အလိုလို မပို့ပါ"),
+         kb([("🔕 နေ့စဉ် ပိတ်" if on else "🔔 နေ့စဉ် ဖွင့်", "idsub")]))
     for i, c in enumerate(rows):
         h, m = divmod(c["secs"] // 60, 60)
         length = f"{h}h{m:02d}m" if c["secs"] else "?"
@@ -1054,6 +1058,46 @@ def prune_jobs(keep_days=KEEP_DAYS, keep_last=KEEP_LAST, dry=False):
             f"{freed / 1e9:.2f} GB: {', '.join(gone)}")
     return gone, freed
 
+IDEAS_FILE = os.path.join(HERE, ".bot_ideas.json")
+# A different corner of the catalogue each day: the same query every morning would suggest the
+# same five films every morning, and the "already used" list only grows when one is taken up.
+IDEA_TOPICS = ["thriller full movie", "horror full movie", "crime drama full movie",
+               "mystery full movie", "survival full movie", "war full movie",
+               "sci-fi full movie", "noir full movie", "action full movie"]
+
+def ideas_cfg():
+    try:
+        d = json.load(open(IDEAS_FILE))
+    except Exception:
+        d = {}
+    d.setdefault("hour", 9)
+    d.setdefault("subs", sorted(ADMINS))
+    return d
+
+def save_ideas_cfg(d):
+    json.dump(d, open(IDEAS_FILE, "w"))
+
+def ideas_subscribed(chat):
+    return chat in ideas_cfg()["subs"]
+
+def ideas_loop():
+    """Send the morning suggestions once a day, to whoever asked for them."""
+    while True:
+        time.sleep(60)
+        try:
+            c = ideas_cfg()
+            now = time.localtime()
+            today = time.strftime("%Y-%m-%d", now)
+            if now.tm_hour != c["hour"] or c.get("last") == today or not c["subs"]:
+                continue
+            c["last"] = today
+            save_ideas_cfg(c)
+            topic = IDEA_TOPICS[time.localtime().tm_yday % len(IDEA_TOPICS)]
+            for chat in list(c["subs"]):
+                do_ideas(chat, topic)
+        except Exception as e:
+            log(f"daily ideas failed: {e}")
+
 def prune_loop():
     while True:
         time.sleep(24 * 3600)
@@ -1224,6 +1268,17 @@ def on_callback(cq):
             threading.Thread(target=do_ytdevice, args=(chat,), daemon=True).start()
         else:
             send(chat, "/ytlogin ကို ပြန်ရိုက်ပေးပါ")
+        return
+    elif act == "idsub":
+        c = ideas_cfg()
+        if chat in c["subs"]:
+            c["subs"].remove(chat)
+            txt = "🔕 နေ့စဉ် ပို့တာ ပိတ်လိုက်ပါပြီ"
+        else:
+            c["subs"] = sorted(set(c["subs"]) | {chat})
+            txt = f"🔔 နေ့စဉ် {c['hour']}:00 မှာ ရုပ်ရှင် အကြံပြုချက် ပို့ပေးပါမယ်"
+        save_ideas_cfg(c)
+        edit(chat, mid, txt, kb([("🔕 ပိတ်" if chat in c["subs"] else "🔔 ဖွင့်", "idsub")]))
         return
     elif act in ("iprev", "iuse") and len(parts) == 2 and parts[1].isdigit():
         rows = IDEAS.get(chat) or []
@@ -1631,6 +1686,7 @@ def main():
     os.makedirs(JOBS_DIR, exist_ok=True)
     prune_jobs()
     threading.Thread(target=prune_loop, daemon=True).start()
+    threading.Thread(target=ideas_loop, daemon=True).start()
     try:
         leftover = json.load(open(QUEUE_FILE))
     except Exception:
