@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2560 1440" width="2560" height="1440">
+  <defs>
+    <linearGradient id="bg" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="2560" y2="1440">
+      <stop offset="0" stop-color="#090D1A"/><stop offset="0.42" stop-color="#1C2545"/>
+      <stop offset="0.68" stop-color="#141B33"/><stop offset="1" stop-color="#070A14"/>
+    </linearGradient>
+    <radialGradient id="glow" gradientUnits="userSpaceOnUse" cx="1200" cy="720" r="1000">
+      <stop offset="0" stop-color="#46548C" stop-opacity="0.50"/>
+      <stop offset="1" stop-color="#46548C" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="goldglow" gradientUnits="userSpaceOnUse" cx="748" cy="720" r="430">
+      <stop offset="0" stop-color="#E2C176" stop-opacity="0.10"/>
+      <stop offset="1" stop-color="#E2C176" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="vig" gradientUnits="userSpaceOnUse" cx="1280" cy="720" r="1500">
+      <stop offset="0.55" stop-color="#000" stop-opacity="0"/>
+      <stop offset="1" stop-color="#000" stop-opacity="0.42"/>
+    </radialGradient>
+    <linearGradient id="gold" gradientUnits="userSpaceOnUse" x1="640" y1="580" x2="880" y2="860">
+      <stop offset="0.00" stop-color="#7A5A1E"/><stop offset="0.10" stop-color="#C9A24B"/>
+      <stop offset="0.22" stop-color="#FBF2D4"/><stop offset="0.34" stop-color="#DDB864"/>
+      <stop offset="0.46" stop-color="#A87C2C"/><stop offset="0.58" stop-color="#E6C87E"/>
+      <stop offset="0.72" stop-color="#FFF8E4"/><stop offset="0.86" stop-color="#C9A24B"/>
+      <stop offset="1.00" stop-color="#8A6626"/>
+    </linearGradient>
+    <linearGradient id="ring" gradientUnits="userSpaceOnUse" x1="610" y1="560" x2="910" y2="880">
+      <stop offset="0.00" stop-color="#FFF6DD"/><stop offset="0.18" stop-color="#C9A24B"/>
+      <stop offset="0.34" stop-color="#7E5C20"/><stop offset="0.52" stop-color="#F3E2AF"/>
+      <stop offset="0.70" stop-color="#A87C2C"/><stop offset="0.88" stop-color="#EBD39A"/>
+      <stop offset="1.00" stop-color="#8A6626"/>
+    </linearGradient>
+    <radialGradient id="face" gradientUnits="userSpaceOnUse" cx="690" cy="620" r="300">
+      <stop offset="0" stop-color="#3B477A"/><stop offset="0.55" stop-color="#1E2644"/>
+      <stop offset="1" stop-color="#0D1120"/>
+    </radialGradient>
+    <linearGradient id="wordg" gradientUnits="userSpaceOnUse" x1="950" y1="610" x2="1980" y2="730">
+      <stop offset="0.00" stop-color="#FFF6DC"/><stop offset="0.35" stop-color="#F0DCA8"/>
+      <stop offset="0.62" stop-color="#D8BC7C"/><stop offset="1.00" stop-color="#F7EAC4"/>
+    </linearGradient>
+    <linearGradient id="rule" gradientUnits="userSpaceOnUse" x1="880" y1="0" x2="1980" y2="0">
+      <stop offset="0" stop-color="#C9A35A" stop-opacity="0"/>
+      <stop offset="0.45" stop-color="#FBF2D4" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#C9A35A" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="bevel" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="3.2" result="blur"/>
+      <feSpecularLighting in="blur" surfaceScale="9" specularConstant="0.95"
+                          specularExponent="24" lighting-color="#FFFBEE" result="spec">
+        <fePointLight x="560" y="400" z="160"/>
+      </feSpecularLighting>
+      <feComposite in="spec" in2="SourceAlpha" operator="in" result="spec2"/>
+      <feComposite in="SourceGraphic" in2="spec2" operator="arithmetic" k1="0" k2="1" k3="0.85" k4="0"/>
+    </filter>
+    <filter id="lift" x="-30%" y="-30%" width="170%" height="180%">
+      <feDropShadow dx="0" dy="10" stdDeviation="16" flood-color="#000" flood-opacity="0.6"/>
+    </filter>
+    <filter id="textshadow" x="-10%" y="-30%" width="120%" height="180%">
+      <feDropShadow dx="0" dy="5" stdDeviation="7" flood-color="#000" flood-opacity="0.45"/>
+    </filter>
+    <filter id="grain">
+      <feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="4" result="n"/>
+      <feColorMatrix in="n" type="saturate" values="0"/>
+    </filter>
+  </defs>
+
+  <rect width="2560" height="1440" fill="url(#bg)"/>
+  <rect width="2560" height="1440" fill="url(#glow)"/>
+  <rect width="2560" height="1440" fill="url(#goldglow)"/>
+
+  <g fill="#FFFFFF" opacity="0.040">
+    <g id="row">
+      <rect x="60" y="0" width="46" height="62" rx="9"/><rect x="190" y="0" width="46" height="62" rx="9"/>
+      <rect x="320" y="0" width="46" height="62" rx="9"/><rect x="450" y="0" width="46" height="62" rx="9"/>
+      <rect x="580" y="0" width="46" height="62" rx="9"/><rect x="710" y="0" width="46" height="62" rx="9"/>
+    </g>
+    <use href="#row" y="150"/><use href="#row" x="1800" y="150"/><use href="#row" x="1800"/>
+    <use href="#row" y="1228"/><use href="#row" x="1800" y="1228"/>
+    <use href="#row" y="1378"/><use href="#row" x="1800" y="1378"/>
+  </g>
+
+  <g transform="translate(1280,720) scale(0.87) translate(-1280,-720)">
+    <g filter="url(#lift)">
+      <circle cx="745" cy="720" r="145" fill="url(#face)"/>
+      <circle cx="745" cy="720" r="129.3" fill="none" stroke="#000" stroke-width="7.5" opacity="0.35"/>
+      <circle cx="745" cy="720" r="129.3" fill="none" stroke="url(#ring)" stroke-width="4.9"/>
+    </g>
+    <g filter="url(#bevel)" transform="translate(600,575) scale(2.90)">
+      <g transform="translate(-1.8,0)" stroke="url(#gold)" stroke-width="7.2" fill="none"
+         stroke-linecap="butt" stroke-linejoin="miter">
+        <path d="M30 32 V67 H48"/><path d="M51.5 32 L61 47.5"/>
+        <path d="M61 47.5 V67"/><path d="M61 47.5 L69.5 39"/>
+      </g>
+      <path transform="translate(-1.8,0)" d="M76.6 31.9 L73.6 44.5 L64 34.9 Z" fill="url(#gold)"/>
+    </g>
+
+    <g filter="url(#textshadow)">
+      <text x="952" y="702" font-family="Open Sans" font-weight="800" font-size="116"
+            letter-spacing="16" fill="url(#wordg)">LYNN YOUNG</text>
+    </g>
+    <text x="958" y="772" font-family="Open Sans" font-weight="400" font-size="40"
+          letter-spacing="23" fill="#95A0C2">MOVIE RECAP</text>
+    <rect x="952" y="820" width="1030" height="2.5" fill="url(#rule)"/>
+    <g fill="#C7CEE6">
+      <text x="952"  y="892" font-family="Noto Sans Myanmar" font-size="38">ရုပ်ရှင်ဇာတ်လမ်းအကျဉ်း</text>
+      <text x="1452" y="892" font-family="Noto Sans Khmer" font-size="38">សង្ខេបរឿង</text>
+      <text x="1800" y="892" font-family="Open Sans" font-weight="600" font-size="36"
+            letter-spacing="3">RECAPS</text>
+    </g>
+    <g fill="#D9B468"><circle cx="1418" cy="880" r="5"/><circle cx="1762" cy="880" r="5"/></g>
+  </g>
+
+  <rect width="2560" height="1440" fill="url(#vig)"/>
+  <g filter="url(#grain)" opacity="0.045" style="mix-blend-mode:overlay">
+    <rect width="2560" height="1440"/></g>
+</svg>

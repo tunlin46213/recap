@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-8 -8 538 128" width="2152" height="512">
+  <defs>
+    <!-- userSpaceOnUse: a vertical stroke has a zero-width bounding box, and an
+         objectBoundingBox gradient on one paints nothing at all. -->
+    <linearGradient id="gold" gradientUnits="userSpaceOnUse" x1="26" y1="26" x2="80" y2="74">
+      <stop offset="0.00" stop-color="#7A5A1E"/><stop offset="0.10" stop-color="#C9A24B"/>
+      <stop offset="0.22" stop-color="#FBF2D4"/><stop offset="0.34" stop-color="#DDB864"/>
+      <stop offset="0.46" stop-color="#A87C2C"/><stop offset="0.58" stop-color="#E6C87E"/>
+      <stop offset="0.72" stop-color="#FFF8E4"/><stop offset="0.86" stop-color="#C9A24B"/>
+      <stop offset="1.00" stop-color="#8A6626"/>
+    </linearGradient>
+    <linearGradient id="ring" gradientUnits="userSpaceOnUse" x1="8" y1="4" x2="92" y2="96">
+      <stop offset="0.00" stop-color="#FFF6DD"/><stop offset="0.18" stop-color="#C9A24B"/>
+      <stop offset="0.34" stop-color="#7E5C20"/><stop offset="0.52" stop-color="#F3E2AF"/>
+      <stop offset="0.70" stop-color="#A87C2C"/><stop offset="0.88" stop-color="#EBD39A"/>
+      <stop offset="1.00" stop-color="#8A6626"/>
+    </linearGradient>
+    <radialGradient id="face" gradientUnits="userSpaceOnUse" cx="34" cy="30" r="76">
+      <stop offset="0" stop-color="#3B477A"/><stop offset="0.55" stop-color="#1E2644"/>
+      <stop offset="1" stop-color="#0D1120"/>
+    </radialGradient>
+    <linearGradient id="sheen" gradientUnits="userSpaceOnUse" x1="10" y1="0" x2="60" y2="60">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="0.6" stop-color="#FFFFFF" stop-opacity="0.02"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="bevel" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="1.1" result="blur"/>
+      <feSpecularLighting in="blur" surfaceScale="3.2" specularConstant="0.95"
+                          specularExponent="24" lighting-color="#FFFBEE" result="spec">
+        <fePointLight x="18" y="4" z="52"/>
+      </feSpecularLighting>
+      <feComposite in="spec" in2="SourceAlpha" operator="in" result="spec2"/>
+      <feComposite in="SourceGraphic" in2="spec2" operator="arithmetic" k1="0" k2="1" k3="0.85" k4="0"/>
+    </filter>
+    <filter id="lift" x="-25%" y="-25%" width="150%" height="160%">
+      <feDropShadow dx="0" dy="2.4" stdDeviation="2.6" flood-color="#000" flood-opacity="0.55"/>
+    </filter>
+    <filter id="grain">
+      <feTurbulence type="fractalNoise" baseFrequency="1.4" numOctaves="3" result="n"/>
+      <feColorMatrix in="n" type="saturate" values="0"/>
+    </filter>
+    <clipPath id="disc"><circle cx="50" cy="50" r="50"/></clipPath>
+  </defs>
+  <linearGradient id="wordg" gradientUnits="userSpaceOnUse" x1="128" y1="30" x2="470" y2="70">
+    <stop offset="0.00" stop-color="#FFF6DC"/><stop offset="0.35" stop-color="#F0DCA8"/>
+    <stop offset="0.62" stop-color="#D8BC7C"/><stop offset="1.00" stop-color="#F7EAC4"/>
+  </linearGradient>
+  <g filter="url(#lift)">
+    <circle cx="50" cy="50" r="50" fill="url(#face)"/>
+    <circle cx="50" cy="50" r="50" fill="url(#sheen)"/>
+    <g clip-path="url(#disc)" filter="url(#grain)" opacity="0.055"
+       style="mix-blend-mode:overlay"><rect x="0" y="0" width="100" height="100"/></g>
+    <circle cx="50" cy="50" r="44.6" fill="none" stroke="#000" stroke-width="2.6" opacity="0.35"/>
+    <circle cx="50" cy="50" r="44.6" fill="none" stroke="url(#ring)" stroke-width="1.7"/>
+  </g>
+
+  <g filter="url(#bevel)">
+    <g transform="translate(-1.8,0)" stroke="url(#gold)" stroke-width="7.2" fill="none"
+       stroke-linecap="butt" stroke-linejoin="miter">
+      <path d="M30 32 V67 H48"/><path d="M51.5 32 L61 47.5"/>
+      <path d="M61 47.5 V67"/><path d="M61 47.5 L69.5 39"/>
+    </g>
+    <path transform="translate(-1.8,0)" d="M76.6 31.9 L73.6 44.5 L64 34.9 Z" fill="url(#gold)"/>
+  </g>
+
+  <text x="128" y="55" font-family="Open Sans" font-weight="800" font-size="34"
+        letter-spacing="5" fill="url(#wordg)">LYNN YOUNG</text>
+  <text x="130" y="82" font-family="Open Sans" font-weight="400" font-size="14"
+        letter-spacing="8.6" fill="#8E98BA">MOVIE RECAP</text>
+</svg>
