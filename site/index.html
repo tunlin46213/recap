@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recap Bot</title>
+<style>
+  :root { --navy:#141A2E; --navy2:#232C4E; --gold:#E2C176; --ink:#1a1d26; --muted:#5b6478; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:17px/1.65 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+         color:var(--ink); background:#fff; }
+  header { background:linear-gradient(135deg,var(--navy2),var(--navy)); color:#fff;
+           padding:72px 20px 64px; text-align:center; }
+  header img { width:104px; height:104px; }
+  header h1 { margin:18px 0 6px; font-size:34px; letter-spacing:.5px; }
+  header p { margin:0; color:#aeb7d4; font-size:18px; }
+  main { max-width:760px; margin:0 auto; padding:48px 20px 72px; }
+  h2 { font-size:22px; margin:40px 0 12px; }
+  ol, ul { padding-left:22px; }
+  li { margin:8px 0; }
+  .box { background:#f6f7fa; border-left:3px solid var(--gold); padding:16px 20px; border-radius:6px; }
+  footer { border-top:1px solid #e6e8ef; padding:28px 20px; text-align:center; color:var(--muted);
+           font-size:15px; }
+  a { color:#2b57c4; }
+</style>
+</head>
+<body>
+<header>
+  <img src="logo.png" alt="Recap Bot logo">
+  <h1>Recap Bot</h1>
+  <p>Turns a film into a narrated recap video, and puts it on your YouTube channel</p>
+</header>
+
+<main>
+  <h2>What it does</h2>
+  <p>Recap Bot is a Telegram bot. You send it a link to a film you have the right to use, and it
+     writes a spoken summary in Burmese, Khmer or English, narrates it, cuts the video to match,
+     burns in subtitles, and sends the finished video back to you in Telegram.</p>
+
+  <h2>How it uses your YouTube account</h2>
+  <p>Only if you ask it to. Publishing is optional — the bot will hand you the finished file and
+     you can upload it yourself. If you would rather it uploaded for you, you connect your channel
+     once, and from then on the bot can put <em>its own</em> finished recaps on that channel.</p>
+  <div class="box">
+    <p style="margin:0"><strong>Scope requested:</strong>
+       <code>https://www.googleapis.com/auth/youtube.upload</code></p>
+    <p style="margin:8px 0 0">This is the narrowest scope that allows uploading a video and setting
+       its thumbnail. The bot does not read your videos, your comments, your subscribers or your
+       analytics, and it cannot change or delete anything already on your channel.</p>
+  </div>
+
+  <h2>How to use it</h2>
+  <ol>
+    <li>Open the bot in Telegram and send it a link.</li>
+    <li>Choose the language, voice and quality.</li>
+    <li>The finished video comes back in the chat, with a title, description and thumbnail.</li>
+    <li>Either download it and upload it yourself, or press <strong>Connect YouTube channel</strong>
+        once and let the bot upload for you.</li>
+  </ol>
+
+  <h2>Removing access</h2>
+  <p>You can disconnect at any time at
+     <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.
+     Uploads stop immediately; videos already on your channel are yours and are not touched.</p>
+
+  <h2>Contact</h2>
+  <p>Questions, or to have your data deleted: <a href="mailto:tunlin.tlin@gmail.com">tunlin.tlin@gmail.com</a></p>
+</main>
+
+<footer>
+  <a href="privacy.html">Privacy policy</a> &middot; <a href="terms.html">Terms of service</a>
+</footer>
+</body>
+</html>

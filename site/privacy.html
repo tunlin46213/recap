@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy Policy — Recap Bot</title>
+<style>
+  body { margin:0 auto; max-width:760px; padding:48px 20px 72px;
+         font:17px/1.7 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:#1a1d26; }
+  h1 { font-size:30px; margin:0 0 4px; } h2 { font-size:21px; margin:36px 0 10px; }
+  .date { color:#5b6478; margin:0 0 28px; }
+  ul { padding-left:22px; } li { margin:8px 0; }
+  code { background:#f1f2f6; padding:2px 6px; border-radius:4px; font-size:15px; }
+  a { color:#2b57c4; }
+</style>
+</head>
+<body>
+<h1>Privacy Policy</h1>
+<p class="date">Recap Bot &middot; last updated 15 December 2026</p>
+
+<p>This policy explains what <strong>Recap Bot</strong> does with your information. Recap Bot is a
+Telegram bot that produces narrated recap videos and, if you ask it to, uploads them to your
+YouTube channel.</p>
+
+<h2>Google user data we access</h2>
+<p>If — and only if — you connect your YouTube channel, Recap Bot requests one scope:</p>
+<ul>
+  <li><code>https://www.googleapis.com/auth/youtube.upload</code> — permission to upload a video to
+      your channel and set its thumbnail.</li>
+</ul>
+<p>We ask for this scope because uploading a video is the only thing the bot does with your YouTube
+account. No narrower scope permits an upload. We do <strong>not</strong> request access to your
+videos, comments, subscribers, playlists, watch history or analytics, and we cannot modify or
+delete anything that is already on your channel.</p>
+
+<h2>What we store</h2>
+<ul>
+  <li><strong>A Google refresh token</strong>, so the bot can upload without asking you to sign in
+      again. It is stored as a file readable only by the account that runs the bot, on the operator's
+      own machine. It is never transmitted anywhere except to Google.</li>
+  <li><strong>Your Telegram chat id and display name</strong>, to know who is allowed to use the bot
+      and which channel to upload to.</li>
+  <li><strong>The videos you asked for</strong>, with their scripts and thumbnails, kept for seven
+      days so you can re-download or re-publish them, then deleted automatically.</li>
+</ul>
+<p>We do not store your Google password — we never see it. We do not store your email address from
+Google.</p>
+
+<h2>What we do not do</h2>
+<ul>
+  <li>We do not sell, rent or share your data with anyone.</li>
+  <li>We do not use your Google user data for advertising.</li>
+  <li>We do not use your Google user data to train any machine-learning model.</li>
+  <li>We do not use it for anything except uploading the video you asked the bot to make.</li>
+</ul>
+
+<h2>Third parties</h2>
+<p>To make a video, the text of the recap is sent to AI services (Google Gemini, Groq) for writing
+and speech. Those requests contain the recap script only — never your Google user data and never
+your refresh token.</p>
+
+<h2>Removing your data</h2>
+<ul>
+  <li><strong>Revoke access</strong> at any time at
+      <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>. The
+      stored token stops working immediately.</li>
+  <li><strong>Have everything deleted</strong> — send <code>/deleteme</code> to the bot, or email
+      the address below. The token file, your chat record and your stored videos are removed.</li>
+</ul>
+<p>Videos already published to your channel belong to you and are unaffected.</p>
+
+<h2>Changes</h2>
+<p>If this policy changes, the date at the top changes with it.</p>
+
+<h2>Contact</h2>
+<p><a href="mailto:tunlin.tlin@gmail.com">tunlin.tlin@gmail.com</a></p>
+<p><a href="index.html">&larr; Recap Bot</a></p>
+</body>
+</html>

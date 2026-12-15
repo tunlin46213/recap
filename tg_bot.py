@@ -121,7 +121,7 @@ HELP = ("🎬 Recap bot\n\n"
         "/trends – ဒီနိုင်ငံမှာ ဘာတွေ ကြည့်နေလဲ + တင်သင့်တဲ့ အချိန်\n"
         "/status – အခြေအနေ (queue, quota, ရပ်ရန် ခလုတ်တွေ ပါ)\n\n"
         "မီနူးမှာ မပါပေမယ့် ရိုက်ရင် ရတာတွေ:\n"
-        "/queue /cancel /quota /bank /users /ytlogin /audio")
+        "/queue /cancel /quota /bank /users /ytlogin /audio /deleteme")
 
 def log(*a): print(time.strftime("%H:%M:%S"), *a, flush=True)
 
@@ -1315,6 +1315,28 @@ def pub_screen(chat, dirid):
         rows.insert(1, setup)
     return "\n".join(lines), kb(*rows)
 
+def forget_me(chat):
+    """Delete everything this bot holds about one person. The privacy policy promises it."""
+    gone = []
+    tok = os.path.join(HERE, f".youtube_token.{chat}.json")
+    if os.path.exists(tok):
+        os.remove(tok)
+        gone.append("YouTube ချိတ်ဆက်မှု")
+    jobs = [d for d in os.listdir(JOBS_DIR) if d.endswith(f"_{chat}") and DIRID_RE.match(d)]
+    for d in jobs:
+        shutil.rmtree(os.path.join(JOBS_DIR, d), ignore_errors=True)
+    if jobs:
+        gone.append(f"recap {len(jobs)} ခု")
+    if SETTINGS.pop(str(chat), None):
+        save_settings()
+        gone.append("ဆက်တင်")
+    g = guests()
+    if g.pop(chat, None):
+        save_guests(g)
+        push_commands()
+        gone.append("သုံးခွင့်")
+    return gone
+
 def do_selfpub(chat, dirid):
     """Hand over everything needed to upload by hand, with no Google sign-in anywhere.
 
@@ -1601,6 +1623,10 @@ def on_callback(cq):
             t, k = pub_screen(chat, dirid)
             retire_pub_screen(chat, keep=send(chat, t, k))
         threading.Thread(target=_open, daemon=True).start()
+    elif act == "forgetme":
+        gone = forget_me(chat)
+        edit(chat, mid, "🗑 ဖျက်ပြီးပါပြီ — " + ("၊ ".join(gone) if gone else "ဖျက်စရာ မရှိပါ")
+             + "\n\nGoogle ဘက်ကလည်း ဖြုတ်ချင်ရင် myaccount.google.com/permissions")
     elif act == "selfpub" and len(parts) == 2 and job_dir(parts[1]):
         threading.Thread(target=do_selfpub, args=(chat, parts[1]), daemon=True).start()
     elif act == "pubsched" and len(parts) == 2 and job_dir(parts[1]):
@@ -1828,6 +1854,12 @@ def handle(msg):
     elif cmd == "/ideas":
         q = text.split(" ", 1)[1].strip() if " " in text else "full movie"
         threading.Thread(target=do_ideas, args=(chat, q), daemon=True).start()
+    elif cmd == "/deleteme":
+        send(chat, "🗑 <b>သင့်အချက်အလက် အားလုံး ဖျက်မှာလား?</b>\n\n"
+                   "ဖျက်မယ့်အရာများ: YouTube ချိတ်ဆက်မှု · သိမ်းထားတဲ့ recap များ · ဆက်တင် · သုံးခွင့်\n\n"
+                   "YouTube ပေါ် တင်ပြီးသား video တွေကတော့ သင့်ဟာ — မထိပါဘူး။\n"
+                   "ပြန်သုံးချင်ရင် admin ဆီ ပြန်တောင်းရပါမယ်။",
+             kb([("🗑 ဖျက်မယ်", "forgetme")], [("✖️ မဖျက်တော့ဘူး", "cancelmsg")]), parse_mode="HTML")
     elif cmd == "/bank":
         send(chat, bank_screen(), bank_kb())
     elif cmd == "/ytlogin":
