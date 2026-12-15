@@ -1978,6 +1978,51 @@ def crop_filter(cover_top, cover_bottom):
     ct, cb = cover_top / 100, cover_bottom / 100
     return (f"crop=iw:trunc(ih*{1-ct-cb:.4f}/2)*2:0:trunc(ih*{ct:.4f}/2)*2" if ct + cb > 0 else "")
 
+def sync_report(path, fps=None):
+    """Check a finished file for the ways picture and sound have come apart here before.
+
+    Two bugs got out already - a muxer stretching timestamps when the audio came up short, and
+    clips played at 1.25x so the picture ran ahead - and both were found by hand, after the video
+    had been watched. Measure it every time instead, and say so in the log.
+    """
+    fps = fps or FPS
+    try:
+        j = json.loads(run(["ffprobe", "-v", "error", "-print_format", "json",
+                            "-show_format", "-show_streams", path]).stdout)
+    except Exception as e:
+        log(f"sync check: could not read the file ({e})")
+        return [f"could not read the file ({e})"]
+    v = next((x for x in j["streams"] if x["codec_type"] == "video"), None)
+    a = next((x for x in j["streams"] if x["codec_type"] == "audio"), None)
+    if not v or not a:
+        log("sync check: the file has no video or no audio stream")
+        return ["the file has no video or no audio stream"]
+    bad = []
+    vd, ad = float(v.get("duration", 0) or 0), float(a.get("duration", 0) or 0)
+    vs, as_ = float(v.get("start_time", 0) or 0), float(a.get("start_time", 0) or 0)
+    if abs(vs - as_) > 0.05:
+        bad.append(f"the streams start {abs(vs - as_):.2f}s apart (video {vs:.2f}s, audio {as_:.2f}s)")
+    if vd and ad and abs(vd - ad) > max(1.0, vd * 0.01):
+        bad.append(f"audio is {abs(vd - ad):.1f}s {'shorter' if ad < vd else 'longer'} than the picture")
+    # Constant frame spacing: the drift bug showed up as the muxer quietly restretching it.
+    want, seen = 1.0 / fps, []
+    for t in (5, vd * 0.3, vd * 0.6, max(vd - 20, 0)):
+        if t <= 0 or t >= vd:
+            continue
+        r = subprocess.run(["ffprobe", "-v", "error", "-read_intervals", f"{t:.0f}%+3",
+                            "-select_streams", "v:0", "-show_entries", "frame=pts_time",
+                            "-of", "csv=p=0", path], capture_output=True, text=True)
+        pts = sorted(float(x) for x in r.stdout.split() if x.strip())
+        if len(pts) > 10:
+            gap = (pts[-1] - pts[0]) / (len(pts) - 1)
+            seen.append(gap)
+            if abs(gap - want) > want * 0.02:
+                bad.append(f"frames are {gap * 1000:.1f}ms apart at {t:.0f}s, not {want * 1000:.1f}ms")
+    log("sync check: " + ("; ".join(bad) if bad else
+        f"picture and sound line up (frame gap {min(seen) * 1000:.2f}ms, "
+        f"streams within {abs(vd - ad):.2f}s)" if seen else "no frames read"))
+    return bad
+
 def render(video, narration, total, spans, anchors, cues, out, title="", names=(),
            cover_top=0.0, cover_bottom=0.0, max_mb=0.0, bg="auto", bg_target=-24.0,
            music="auto", thumb_out="", workdir=".", src_end=0.0, quality="auto"):
@@ -2174,6 +2219,8 @@ def render(video, narration, total, spans, anchors, cues, out, title="", names=(
          "-c:v", "libx264", "-preset", "medium", "-crf", str(HD_CRF), "-c:a", "aac", "-b:a", "192k",
          "-pix_fmt", "yuv420p", "-movflags", "+faststart", master])
     log(f"done: {master} ({os.path.getsize(master)/1e6:.1f} MB, {end/60:.1f} min)")
+    for line in sync_report(master):
+        log(f"WARNING: {line}")
     if max_mb and os.path.getsize(master) <= max_mb * 1e6:
         # the master already fits: re-encoding it to a fixed bitrate only made a bigger, worse file
         shutil.copyfile(master, out)

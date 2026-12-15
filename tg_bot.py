@@ -361,12 +361,24 @@ def run_job(job):
     edit(chat, mid, f"✅ ပြီးပါပြီ ({mins:.1f} မိနစ်) — ပို့နေသည်…\n{url}")
     deliver(chat, outdir, dirid, o, mins)
 
+def log_lines(dirid):
+    try:
+        return open(os.path.join(job_dir(dirid) or "", "run.log"), encoding="utf-8").read().splitlines()
+    except Exception:
+        return []
+
 def deliver(chat, outdir, dirid, o, mins):
     """Send a finished job: video + buttons, thumbnail, script, then the description and headline options."""
     video = os.path.join(outdir, "recap.mp4")
     tpath = os.path.join(outdir, "title.txt")
     title = open(tpath).read().strip() if os.path.exists(tpath) else ""
     caption = f"🎬 {title}" if title else "🎬 Burmese recap"
+    # The render checks itself for the ways picture and sound have come apart before; if it found
+    # something, say so here rather than leaving it in a log nobody opens.
+    off = [l.split("WARNING: ", 1)[1] for l in log_lines(dirid) if "sync check" in l or
+           (l.strip().startswith("WARNING:") and "apart" in l)]
+    if off:
+        caption += "\n⚠️ " + off[-1][:150]
     vpath = os.path.join(outdir, "voice.txt")
     if os.path.exists(vpath):
         caption += "\n🎙 " + (f"Gemini {o['voice']} (style {o['style']})" if open(vpath).read().strip() == "gemini"
