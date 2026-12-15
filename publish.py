@@ -171,23 +171,52 @@ def _yt_client():
         fail(f"{os.path.basename(YT_CLIENT)} missing or not an OAuth client JSON (type 'Desktop app')")
     return c
 
-def auth_youtube():
+YT_SCOPE = "https://www.googleapis.com/auth/youtube"
+PASTE_PORT = 8731      # nothing listens on it: the phone's browser fails and leaves ?code= in the bar
+
+def _yt_url(redirect):
+    c = _yt_client()
+    return c["auth_uri"] + "?" + urllib.parse.urlencode({
+        "client_id": c["client_id"], "redirect_uri": redirect, "response_type": "code",
+        "access_type": "offline", "prompt": "consent", "scope": YT_SCOPE})
+
+def _yt_exchange(code, redirect):
     import requests
     c = _yt_client()
-    srv, got = _wait_redirect(0)
-    redirect = f"http://127.0.0.1:{srv.server_address[1]}"
-    url = c["auth_uri"] + "?" + urllib.parse.urlencode({
-        "client_id": c["client_id"], "redirect_uri": redirect, "response_type": "code", "access_type": "offline",
-        "prompt": "consent", "scope": "https://www.googleapis.com/auth/youtube"})
-    say("Open this URL and approve (browser should open by itself):\n" + url)
-    webbrowser.open(url)
-    code = _serve_until(srv, got).get("code") or fail(f"no code returned: {got}")
-    r = requests.post(c["token_uri"], data={"code": code, "client_id": c["client_id"], "client_secret": c["client_secret"],
+    r = requests.post(c["token_uri"], data={"code": code, "client_id": c["client_id"],
+                                            "client_secret": c["client_secret"],
                                             "redirect_uri": redirect, "grant_type": "authorization_code"}, timeout=30)
     j = r.json()
     if "refresh_token" not in j:
-        fail(f"Google did not return a refresh token: {j}")
+        fail(f"Google did not return a refresh token: {str(j)[:300]}")
     _save_token(YT_TOKEN, {"refresh_token": j["refresh_token"]})
+
+def auth_youtube():
+    c = _yt_client()
+    srv, got = _wait_redirect(0)
+    redirect = f"http://127.0.0.1:{srv.server_address[1]}"
+    url = _yt_url(redirect)
+    say("Open this URL and approve (browser should open by itself):\n" + url)
+    webbrowser.open(url)
+    code = _serve_until(srv, got).get("code") or fail(f"no code returned: {got}")
+    _yt_exchange(code, redirect)
+    say("YouTube connected.")
+
+def auth_url_youtube():
+    """The consent URL for signing in from a phone, where no browser on this machine can help.
+
+    Google dropped the out-of-band flow, so the redirect still has to be a loopback address. The
+    phone cannot reach it and shows a connection error, but the code it was given is sitting in
+    the address bar, and pasting that whole URL back is enough.
+    """
+    say(_yt_url(f"http://127.0.0.1:{PASTE_PORT}"))
+
+def auth_paste_youtube(pasted):
+    code = urllib.parse.parse_qs(urllib.parse.urlparse(pasted.strip()).query).get("code", [""])[0]
+    code = code or pasted.strip()
+    if not code or " " in code:
+        fail("that does not look like a code: paste the whole 127.0.0.1 address, or just the code")
+    _yt_exchange(code, f"http://127.0.0.1:{PASTE_PORT}")
     say("YouTube connected.")
 
 def _yt_access():
@@ -494,7 +523,8 @@ def record(d, platform, res):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["describe", "auth", "upload", "status", "risk", "check", "public"])
+    ap.add_argument("cmd", choices=["describe", "auth", "authurl", "authcode",
+                                    "upload", "status", "risk", "check", "public"])
     ap.add_argument("a", nargs="?")
     ap.add_argument("b", nargs="?")
     ap.add_argument("--privacy", choices=["private", "unlisted", "public"], default="private")
@@ -523,6 +553,10 @@ def main():
         say(info["title"] + "\n\n" + info["description"])
     elif args.cmd == "auth":
         {"youtube": auth_youtube, "tiktok": auth_tiktok}.get(args.a, lambda: fail("youtube or tiktok"))()
+    elif args.cmd == "authurl":
+        auth_url_youtube() if args.a == "youtube" else fail("authurl youtube")
+    elif args.cmd == "authcode":
+        auth_paste_youtube(args.b or "") if args.a == "youtube" else fail("authcode youtube <code>")
     else:
         if args.a not in PLATFORMS or not args.b or not os.path.isdir(args.b):
             fail("usage: publish.py upload youtube|tiktok JOBDIR --privacy ...")

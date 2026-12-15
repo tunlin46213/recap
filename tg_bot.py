@@ -104,7 +104,8 @@ HELP = ("🎬 Recap bot\n\n"
         "/quota – Gemini၊ Groq၊ FreeModel quota အခြေအနေ\n"
         "/publish – နောက်ဆုံး recap ကို YouTube/TikTok တင်ရန် (description အလိုအလျောက်)\n"
         "/aithumb – နောက်ဆုံး recap အတွက် AI thumbnail + title ရွေးရန်\n"
-        "/bank – style bank (ဘာသာစကားအလိုက် နမူနာ)\n"
+        "/bank – style bank (ဘာသာစကားအလိုက် နမူနာ + ထည့်ရန်)\n"
+        "/ytlogin – YouTube ကို ဖုန်းကနေ ပြန်ချိတ်ရန်\n"
         "/status – အကျဉ်းချုပ်")
 
 def log(*a): print(time.strftime("%H:%M:%S"), *a, flush=True)
@@ -471,10 +472,12 @@ def bank_screen():
         out.append(f"{mark} {lab}: နမူနာ {len(rs)} ခု · channel {len(chans)} ခု")
         if chans:
             out.append("   " + ", ".join(chans))
-    out.append("\nထပ်ဖြည့်ဖို့ (terminal မှာ):\n"
-               "  .venv/bin/python build_bank.py --lang km --channel \"<name>\" <url> <url>\n"
-               "channel ၄ ခုအောက်ဆိုရင် နမူနာ ကျဉ်းမြောင်းပြီး ဇာတ်ညွှန်း တစ်ပုံစံတည်း ဖြစ်တတ်ပါတယ်။")
+    out.append("\nခြုံကြည့်ရင် ဇာတ်ညွှန်းတစ်ခုမှာ နမူနာ ၄ ခုပဲ သုံးပါတယ် (channel တစ်ခုကို တစ်ခုစီ)။\n"
+               "channel ၄ ခု ပြည့်ပြီးရင် ထပ်ထည့်တာထက် မကြိုက်တဲ့ channel ဖြုတ်တာက ပိုထိရောက်ပါတယ်။")
     return "\n".join(out)
+
+def bank_kb():
+    return kb([("➕ Channel ထည့်", "bankadd")], [("🔄 Refresh", "bank")])
 
 def quota_hint():
     """One line of warning when Gemini is nearly out: the job still runs, but on the weaker fallbacks."""
@@ -658,6 +661,32 @@ def do_thumb(chat, dirid):
 AI_BUSY = threading.Lock()
 PENDING_TITLE = {}            # chat -> dirid waiting for the admin's own typed headline
 PENDING_SCRIPT = {}           # chat -> dirid waiting for the admin's corrected script (.txt or text)
+PENDING_YTCODE = set()        # chats that were sent a Google consent link and owe us the code
+PENDING_BANK = set()          # chats adding a style-bank channel, waiting for "lang | name | url"
+
+def do_ytcode(chat, pasted):
+    r = subprocess.run([PY, os.path.join(HERE, "publish.py"), "authcode", "youtube", pasted],
+                       capture_output=True, text=True)
+    if r.returncode == 0:
+        send(chat, "✅ YouTube ချိတ်ဆက်ပြီးပါပြီ — အခု 🌐 Public ပြောင်းတာပါ လုပ်လို့ရပါပြီ")
+    else:
+        PENDING_YTCODE.add(chat)
+        send(chat, "❌ မရပါ: " + (r.stderr or r.stdout)[-300:]
+             + "\n\nလိပ်စာတစ်ခုလုံးကို ထပ်ပို့ကြည့်ပါ (code က တစ်ခါသုံးမို့ /ytlogin ကနေ link အသစ် ယူရနိုင်ပါတယ်)")
+
+def do_bankadd(chat, line):
+    """`lang | channel name | url [url ...]` -> build_bank.py, which fetches the channel's own captions."""
+    parts = [x.strip() for x in line.split("|")]
+    urls = parts[2].split() if len(parts) > 2 else []
+    if len(parts) < 3 or parts[0] not in dict(OUT_LANGS) or not urls:
+        send(chat, "❓ ပုံစံက:  km | Romdoul Movies | https://youtu.be/xxxx\n"
+                   "(ဘာသာစကား " + " / ".join(c for c, _ in OUT_LANGS) + ")", bank_kb())
+        return
+    send(chat, f"📚 {parts[1]} ({parts[0]}) ကနေ နမူနာ {len(urls)} ခု ယူနေပါတယ်…")
+    r = subprocess.run([PY, os.path.join(HERE, "build_bank.py"), "--lang", parts[0],
+                        "--channel", parts[1], *urls], capture_output=True, text=True)
+    send(chat, ("✅ " if r.returncode == 0 else "⚠️ ") + (r.stdout or r.stderr)[-700:])
+    send(chat, bank_screen(), bank_kb())
 
 def do_fixscript(chat, dirid, new_text):
     d = job_dir(dirid)
@@ -1046,6 +1075,17 @@ def on_callback(cq):
     elif act == "quota":
         text, markup = quota_screen()
         edit(chat, mid, text, markup)
+    elif act == "bank":
+        edit(chat, mid, bank_screen(), bank_kb())
+    elif act == "bankadd":
+        if chat not in ADMINS:
+            send(chat, "⛔ style bank က admin အတွက်ပါ")
+            return
+        PENDING_BANK.add(chat)
+        send(chat, "📚 Channel တစ်ခု ထည့်မယ် — ဒီပုံစံအတိုင်း ပို့ပါ:\n\n"
+                   "km | Romdoul Movies | https://youtu.be/xxxx https://youtu.be/yyyy\n\n"
+                   "ဘာသာစကား: " + " / ".join(c for c, _ in OUT_LANGS)
+                   + "\nlink တစ်ခုထက်ပိုရင် space ခြားပါ။ channel ရဲ့ ကိုယ်ပိုင် caption ကနေ ယူပါမယ်။")
     elif act == "cancel" and len(parts) == 2:
         note = cancel_job(parts[1])
         if find_job(parts[1])[0] is None and msg.get("text", "").startswith("📊"):
@@ -1248,6 +1288,17 @@ def handle(msg):
     cmd = text.split()[0].split("@")[0].lower() if text.startswith("/") else ""
     s = get_s(chat)
     doc = msg.get("document")
+    if cmd:                                   # a command means they moved on; stop waiting for a paste
+        PENDING_YTCODE.discard(chat)
+        PENDING_BANK.discard(chat)
+    elif chat in PENDING_YTCODE and text and ("code=" in text or text.strip().startswith("4/")):
+        PENDING_YTCODE.discard(chat)
+        threading.Thread(target=do_ytcode, args=(chat, text.strip()), daemon=True).start()
+        return
+    elif chat in PENDING_BANK and text and "|" in text:
+        PENDING_BANK.discard(chat)
+        threading.Thread(target=do_bankadd, args=(chat, text.strip()), daemon=True).start()
+        return
     if chat in PENDING_SCRIPT and not cmd and (doc or (text and not URL_RE.search(text))):
         dirid = PENDING_SCRIPT.pop(chat)
         new = text
@@ -1345,7 +1396,22 @@ def handle(msg):
         t, k = users_screen()
         send(chat, t, k)
     elif cmd == "/bank":
-        send(chat, bank_screen())
+        send(chat, bank_screen(), bank_kb())
+    elif cmd == "/ytlogin":
+        if chat not in ADMINS:
+            send(chat, "⛔ ဒီ command က admin အတွက်ပါ")
+            return
+        r = subprocess.run([PY, os.path.join(HERE, "publish.py"), "authurl", "youtube"],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            send(chat, "❌ " + (r.stderr or r.stdout)[-300:])
+            return
+        PENDING_YTCODE.add(chat)
+        send(chat, "🔑 YouTube ပြန်ချိတ်ရန်\n\n"
+                   "၁။ အောက်က link ကို ဖွင့်ပြီး သင့် channel account နဲ့ ခွင့်ပြုပါ\n"
+                   "၂။ ပြီးရင် browser က \"site can't be reached\" ပြပါမယ် — **မှန်ပါတယ်**\n"
+                   "၃။ address bar ထဲက လိပ်စာတစ်ခုလုံး (127.0.0.1 နဲ့စတာ) ကို copy ပြီး ဒီကို ပို့ပါ\n\n"
+                   + r.stdout.strip())
     elif cmd == "/status":
         cur = STATE["current"]
         send(chat, "\n".join([opts_line(s), f"▶️ running: {cur['url'] if cur else '—'}",
@@ -1369,7 +1435,7 @@ def handle(msg):
 COMMANDS = [("publish", "YouTube/TikTok တင်"), ("aithumb", "AI Thumbnail ထုတ်"),
             ("menu", "ဆက်တင် ပြောင်း"), ("queue", "Queue ကြည့်/ဖျက်"),
             ("cancel", "Job ရပ်"), ("quota", "Quota အခြေအနေ"),
-            ("bank", "Style bank အခြေအနေ"), ("users", "သုံးခွင့်ရှိသူများ"),
+            ("bank", "Style bank အခြေအနေ"), ("users", "သုံးခွင့်ရှိသူများ"), ("ytlogin", "YouTube ပြန်ချိတ်"),
             ("status", "အကျဉ်းချုပ်"), ("help", "အကူအညီ")]
 
 def main():
