@@ -59,7 +59,8 @@ LANGS = {
            "fallback_title": "ရုပ်ရှင် ဇာတ်လမ်းအကျဉ်း",
            "end": "Every sentence ends with ။.",
            "spoken": "everyday spoken Burmese (no သည်/၏/၌/မည်/သော/နှင့်/ထို/၍)",
-           "script_re": r"[\u1000-\u109F]", "sent_re": r"(?<=။)", "strip": "။", "clause_re": r"(?<=၊)"},
+           "script_re": r"[\u1000-\u109F]", "sent_re": r"(?<=။)", "strip": "။", "clause_re": r"(?<=၊)",
+           "ask_re": r"(လား|လဲ|ဘူးလား|ပါသလား)\s*[။?]?\s*$"},
     "km": {"name": "Khmer", "label": "ខ្មែរ", "cps": 13.0,
            "font": "Noto Sans Khmer", "font_bold": "Noto Sans Khmer Black",
            "edge": ("km-KH-PisethNeural", "km-KH-SreymomNeural"),
@@ -67,7 +68,8 @@ LANGS = {
            "fallback_title": "សេចក្តីសង្ខេបរឿង",
            "end": "Every sentence ends with the Khmer sign ។ (never the Burmese ။).",
            "spoken": "everyday spoken Khmer",
-           "script_re": r"[\u1780-\u17FF]", "sent_re": r"(?<=[។.!?])\s*", "strip": "។", "clause_re": r"(?<=[,៖])\s*"},
+           "script_re": r"[\u1780-\u17FF]", "sent_re": r"(?<=[។.!?])\s*", "strip": "។", "clause_re": r"(?<=[,៖])\s*",
+           "ask_re": r"(\?|ទេ|ឬ|អ្វី|នរណា|ហេតុអ្វី)\s*[។?]?\s*$"},
     "en": {"name": "English", "label": "English", "cps": 14.0,
            "font": "Noto Sans", "font_bold": "Noto Sans Bold",
            "edge": ("en-US-GuyNeural", "en-US-AriaNeural"),
@@ -75,7 +77,8 @@ LANGS = {
            "fallback_title": "Movie Recap",
            "end": "Every sentence ends with a full stop.",
            "spoken": "natural spoken English",
-           "script_re": r"[A-Za-z]", "sent_re": r"(?<=[.!?])\s+", "strip": "", "clause_re": r"(?<=[,;:])\s+"},
+           "script_re": r"[A-Za-z]", "sent_re": r"(?<=[.!?])\s+", "strip": "", "clause_re": r"(?<=[,;:])\s+",
+           "ask_re": r"\?\s*$"},
 }
 CPS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".voice_cps.json")
 
@@ -1327,14 +1330,44 @@ def split_by_silence(wav, sents, workdir, tag):
         outs.append(o)
     return outs
 
+def beat(sent, last, para_end):
+    """How long to leave after a sentence, as a multiple of the base gap.
+
+    A narrator who leaves the same gap after every sentence sounds like a machine reading a list.
+    The gaps that matter are the ones that carry meaning: a question wants to hang in the air
+    before it is answered, and the end of a scene wants a breath before the next one starts.
+    """
+    if last:
+        return 4.0
+    if para_end:
+        return 3.0
+    ask = LANG.get("ask_re")
+    if ask and re.search(ask, sent.strip()):
+        return 2.4                     # let the question land before answering it
+    if len(sent.strip()) <= 28:
+        return 1.7                     # a short line is a beat - give it one
+    return 1.0
+
 GEMINI_STYLES = {
-    "A": ("Read the following {lang} movie-recap narration aloud in {lang}, as an engaging, dramatic "
-          "{lang} YouTube movie-recap narrator: lively, natural pace, clear pronunciation. Each line "
-          "is one sentence: pause for a full second at the end of every line. Read only the text."),
-    "B": ("Read the following in {lang} as a captivating storyteller telling a thrilling true story to close "
-          "friends: warm, conversational and intimate, with real suspense - slow down and lower your voice on "
-          "shocking moments, speed up slightly in action. Natural pauses, never robotic. Each line is one "
-          "sentence: pause for a full second at the end of every line. Read only the text."),
+    "A": ("You are the narrator of a {lang} movie-recap channel with a large audience, and the one "
+          "thing that keeps them watching is that you never sound like you are reading. Perform this "
+          "in {lang}:\n"
+          "- Vary the pace. Press forward through action. Slow down and drop your voice on a death, "
+          "a betrayal or a reveal, and let the important word land.\n"
+          "- Lean on the word that carries the sentence; throw away the words that do not.\n"
+          "- Lift at the end of a question. Fall at the end of a statement. Never sing the same "
+          "shape twice in a row.\n"
+          "- Sound interested in what happens next, because the audience takes that from you.\n"
+          "Each line is one sentence: pause for about a second at the end of every line. "
+          "Read only the text, with no commentary."),
+    "B": ("Perform this in {lang} the way someone tells a friend a story they cannot wait to get to the "
+          "end of - warm, close, like you are leaning in:\n"
+          "- Drop almost to a whisper on the shocking part, then come back up.\n"
+          "- Let the pace run away a little in the chase, and pull right back before the turn.\n"
+          "- Break the rhythm. Rush a clause, then stop. Nothing metronomic.\n"
+          "- Sound like you want them to hear the next line, not like you are getting through it.\n"
+          "Each line is one sentence: pause for about a second at the end of every line. "
+          "Read only the text, with no commentary."),
 }
 GEMINI_ALL_VOICES = ("Charon", "Fenrir", "Orus", "Kore")
 
@@ -1567,7 +1600,7 @@ def voiceover(sents, para_end, voice, rate, gap, workdir, engine="edge", female=
         run(["ffmpeg", "-y", "-v", "error", "-i", p, *af, "-ac", "1", "-ar", str(sr), "-c:a", "pcm_s16le", w])
         with wave.open(w) as wf:
             data = wf.readframes(wf.getnframes())
-        g = gap * (4 if i == len(sents) - 1 else 3 if para_end[i] else 1)
+        g = gap * beat(sents[i], i == len(sents) - 1, para_end[i])
         frames.append(data + b"\x00\x00" * int(sr * g))
         durs.append(len(data) / 2 / sr)
         paus.append(clip_edges(w, durs[-1]) if used == "gemini" else (0.0, durs[-1], []))
