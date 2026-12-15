@@ -280,6 +280,14 @@ def device_poll(device_code, interval=5, expires=1800):
         if err == "slow_down":
             interval += 5
             continue
+        if err == "access_denied":
+            # Either they pressed cancel, or - far more often - the consent screen is still in
+            # Testing, where only addresses on the test-user list are allowed through.
+            fail("access_denied — Google Cloud Console → OAuth consent screen → Audience → "
+                 "Test users ထဲ သူ့ Gmail ကို ထည့်ပေးပါ (consent screen က Testing အဆင့်မှာ "
+                 "ရှိနေသရွေ့ စာရင်းထဲက လူပဲ ဝင်လို့ရပါတယ်)")
+        if err == "expired_token":
+            fail("code သက်တမ်း ကုန်သွားပါပြီ — /ytlogin ပြန်နှိပ်ပါ")
         fail(f"device login failed: {str(j)[:300]}")
     fail("device login timed out - nobody approved it")
 
