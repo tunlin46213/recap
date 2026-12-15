@@ -41,7 +41,18 @@ def content_crop(vid, start, secs):
     w, h, x, y = (int(v) for v in found[-1])
     if w < 80 or h < 80:
         return ""
-    return f"crop={w}:{h}:{x}:{y},"
+    # Only ever trim top and bottom. The subtitles are burned in and run wider than the picture
+    # they sit under, so narrowing the frame cuts the ends off the words.
+    src = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                          "-show_entries", "stream=width", "-of", "csv=p=0", vid],
+                         capture_output=True, text=True).stdout.strip()
+    try:
+        full = int(src)
+    except ValueError:
+        return ""
+    if w < full * 0.98:
+        return ""
+    return f"crop={full}:{h}:0:{y},"
 
 def wrap(text, n=22):
     out, line = [], ""
