@@ -684,6 +684,30 @@ def yt_env(chat):
 def has_own_channel(chat):
     return os.path.exists(os.path.join(HERE, f".youtube_token.{chat}.json"))
 
+def do_ytdevice(chat):
+    """Google's device flow: they tap a link, approve, and the bot notices - nothing to copy back."""
+    env = {**os.environ, "RECAP_YT_TOKEN": yt_token(chat, own=True)}
+    r = subprocess.run([PY, os.path.join(HERE, "publish.py"), "device", "start"],
+                       capture_output=True, text=True, env=env)
+    if r.returncode != 0:
+        send(chat, "❌ " + (r.stderr or r.stdout)[-300:])
+        return
+    j = json.loads(r.stdout.strip().splitlines()[-1])
+    link = j.get("verification_url_complete") or j.get("verification_url")
+    mid = send(chat, ("🔑 YouTube ချိတ်ရန် (channel အဓိက)\n\n" if chat in ADMINS else
+                      "🔑 သင့်ကိုယ်ပိုင် YouTube channel ချိတ်ရန်\n\n")
+               + f"၁။ ဒီ link ကို ဖွင့်ပါ:  {link}\n"
+               + (f"၂။ code တောင်းရင် ဒါကို ထည့်ပါ:  {j['user_code']}\n" if j.get("user_code") else "")
+               + "၃။ သင့် channel account နဲ့ ခွင့်ပြုလိုက်ပါ — ပြီးတာနဲ့ ဒီမှာ အလိုလို ပြပါမယ်။")
+    r = subprocess.run([PY, os.path.join(HERE, "publish.py"), "device", "poll", j["device_code"]],
+                       capture_output=True, text=True, env=env,
+                       timeout=j.get("expires_in", 600) + 30)
+    if r.returncode == 0:
+        edit(chat, mid, "✅ YouTube ချိတ်ဆက်ပြီးပါပြီ"
+             + ("" if chat in ADMINS else "\n\n📺 သင့် recap တွေ အခုကစပြီး သင့်ကိုယ်ပိုင် channel ပေါ် တက်ပါမယ်။"))
+    else:
+        edit(chat, mid, "❌ မရပါ: " + (r.stderr or r.stdout)[-300:], kb([("🔁 ပြန်စမ်း", "ytlogin")]))
+
 def do_ytcode(chat, pasted):
     r = subprocess.run([PY, os.path.join(HERE, "publish.py"), "authcode", "youtube", pasted],
                        capture_output=True, text=True,
@@ -1100,6 +1124,12 @@ def on_callback(cq):
     elif act == "quota":
         text, markup = quota_screen()
         edit(chat, mid, text, markup)
+    elif act == "ytlogin":
+        if not can_publish(chat):
+            return
+        if publish.have_device_flow():
+            threading.Thread(target=do_ytdevice, args=(chat,), daemon=True).start()
+        return
     elif act == "bank":
         edit(chat, mid, bank_screen(), bank_kb())
     elif act == "bankadd":
@@ -1425,6 +1455,9 @@ def handle(msg):
     elif cmd == "/ytlogin":
         if not can_publish(chat):
             send(chat, "⛔ ဒါက publisher နဲ့ admin အတွက်ပါ")
+            return
+        if publish.have_device_flow():
+            threading.Thread(target=do_ytdevice, args=(chat,), daemon=True).start()
             return
         r = subprocess.run([PY, os.path.join(HERE, "publish.py"), "authurl", "youtube"],
                            capture_output=True, text=True)

@@ -20,6 +20,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 YT_CLIENT = os.path.join(HERE, ".youtube_client.json")
+# An OAuth client of type "TVs and Limited Input devices", if one has been set up. Google only
+# lets that type use the device flow, which is what spares a phone the copy-back of a long URL.
+YT_TV_CLIENT = os.path.join(HERE, ".youtube_tv_client.json")
 # One channel per Telegram user: the bot points RECAP_YT_TOKEN at that person's own refresh token,
 # and whoever has not connected a channel of their own falls back to the shared one.
 YT_TOKEN = os.environ.get("RECAP_YT_TOKEN") or os.path.join(HERE, ".youtube_token.json")
@@ -167,12 +170,21 @@ def _serve_until(srv, got, timeout=300):
     return got
 
 # ---------- YouTube ----------
-def _yt_client():
-    j = _json(YT_CLIENT)
-    c = (j or {}).get("installed") or (j or {}).get("web")
+def _yt_client(kind="desktop"):
+    path = YT_TV_CLIENT if kind == "tv" else YT_CLIENT
+    j = _json(path)
+    c = (j or {}).get("installed") or (j or {}).get("web") or (j if (j or {}).get("client_id") else None)
     if not c:
-        fail(f"{os.path.basename(YT_CLIENT)} missing or not an OAuth client JSON (type 'Desktop app')")
+        fail(f"{os.path.basename(path)} missing or not an OAuth client JSON")
+    c.setdefault("token_uri", "https://oauth2.googleapis.com/token")
     return c
+
+def _token_client():
+    """The client a stored refresh token belongs to: a token is only valid for the one that got it."""
+    return _yt_client((_json(YT_TOKEN) or {}).get("client", "desktop"))
+
+def have_device_flow():
+    return os.path.exists(YT_TV_CLIENT)
 
 YT_SCOPE = "https://www.googleapis.com/auth/youtube"
 PASTE_PORT = 8731      # nothing listens on it: the phone's browser fails and leaves ?code= in the bar
@@ -192,7 +204,7 @@ def _yt_exchange(code, redirect):
     j = r.json()
     if "refresh_token" not in j:
         fail(f"Google did not return a refresh token: {str(j)[:300]}")
-    _save_token(YT_TOKEN, {"refresh_token": j["refresh_token"]})
+    _save_token(YT_TOKEN, {"refresh_token": j["refresh_token"], "client": "desktop"})
 
 def auth_youtube():
     c = _yt_client()
@@ -222,9 +234,43 @@ def auth_paste_youtube(pasted):
     _yt_exchange(code, f"http://127.0.0.1:{PASTE_PORT}")
     say("YouTube connected.")
 
+def device_start():
+    """Ask Google for a short code the person types on any device, and print it as JSON."""
+    import requests
+    c = _yt_client("tv")
+    r = requests.post("https://oauth2.googleapis.com/device/code",
+                      data={"client_id": c["client_id"], "scope": YT_SCOPE}, timeout=30)
+    if r.status_code != 200:
+        fail(f"device code refused: {r.text[:300]}")
+    say(json.dumps(r.json()))
+
+def device_poll(device_code, interval=5, expires=600):
+    """Wait for the person to approve, then store the refresh token. Blocks until they do."""
+    import requests
+    c = _yt_client("tv")
+    end = time.time() + expires
+    while time.time() < end:
+        time.sleep(interval)
+        r = requests.post(c["token_uri"], timeout=30, data={
+            "client_id": c["client_id"], "client_secret": c["client_secret"], "device_code": device_code,
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code"})
+        j = r.json()
+        if r.status_code == 200 and "refresh_token" in j:
+            _save_token(YT_TOKEN, {"refresh_token": j["refresh_token"], "client": "tv"})
+            say("YouTube connected.")
+            return
+        err = j.get("error")
+        if err == "authorization_pending":
+            continue
+        if err == "slow_down":
+            interval += 5
+            continue
+        fail(f"device login failed: {str(j)[:300]}")
+    fail("device login timed out - nobody approved it")
+
 def _yt_access():
     import requests
-    c, t = _yt_client(), _json(YT_TOKEN)
+    c, t = _token_client(), _json(YT_TOKEN)
     if not t:
         fail("YouTube not logged in - run: .venv/bin/python publish.py auth youtube")
     r = requests.post(c["token_uri"], data={"client_id": c["client_id"], "client_secret": c["client_secret"],
@@ -526,7 +572,7 @@ def record(d, platform, res):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["describe", "auth", "authurl", "authcode",
+    ap.add_argument("cmd", choices=["describe", "auth", "authurl", "authcode", "device",
                                     "upload", "status", "risk", "check", "public"])
     ap.add_argument("a", nargs="?")
     ap.add_argument("b", nargs="?")
@@ -558,6 +604,8 @@ def main():
         {"youtube": auth_youtube, "tiktok": auth_tiktok}.get(args.a, lambda: fail("youtube or tiktok"))()
     elif args.cmd == "authurl":
         auth_url_youtube() if args.a == "youtube" else fail("authurl youtube")
+    elif args.cmd == "device":
+        device_start() if args.a == "start" else device_poll(args.b or fail("device poll <code>"))
     elif args.cmd == "authcode":
         auth_paste_youtube(args.b or "") if args.a == "youtube" else fail("authcode youtube <code>")
     else:
