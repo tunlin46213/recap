@@ -843,6 +843,8 @@ def do_ytdevice(chat):
                      f"2️⃣ ဒီ code ကို ထည့်ပါ — <b>နှိပ်လိုက်ရင် copy ဖြစ်သွားမယ်</b>\n\n"
                      f"<code>{html.escape(code)}</code>\n\n"
                      f"3️⃣ သင့် channel account နဲ့ ခွင့်ပြုပါ\n\n"
+                     f"ℹ️ \"Google hasn't verified this app\" ပြရင် <b>Advanced → Go to…</b> "
+                     f"နှိပ်ပါ — ဒါက channel ပိုင်ရှင်ရဲ့ ကိုယ်ပိုင် app ပါ။\n"
                      f"⏳ ဒီ code က {mins} မိနစ် သက်တမ်းရှိပါတယ်။ ပြီးတာနဲ့ ဒီစာကို အလိုလို ပြောင်းပါမယ်။",
                kb([("🌐 google.com/device ဖွင့်", link)], [("✖️ မလုပ်တော့ဘူး", "ytcancel")]),
                parse_mode="HTML")
