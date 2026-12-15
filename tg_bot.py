@@ -375,7 +375,8 @@ def deliver(chat, outdir, dirid, o, mins):
     if os.path.exists(mpath):
         caption += "\n🎵 " + open(mpath).read().strip()
     buttons = kb([("🔁 အသံပြောင်း ပြန်ထုတ်", f"redo:{dirid}"), ("🖼 Thumbnail ပြောင်း", f"thumb:{dirid}")],
-                 [("✨ AI Thumbnail", f"aithumb:{dirid}"), ("📥 HD ဖိုင်", f"hd:{dirid}")],
+                 [("✂️ Short ဖြတ်", f"short:{dirid}"), ("📥 HD ဖိုင်", f"hd:{dirid}")],
+                 [("✨ AI Thumbnail", f"aithumb:{dirid}")],
                  [("✏️ ဇာတ်ညွှန်းပြင်", f"fixs:{dirid}")]
                  + ([("📤 YouTube/TikTok တင်", f"pub:{dirid}")] if can_publish(chat) else []))
     if os.path.exists(video):
@@ -1309,11 +1310,32 @@ def pub_screen(chat, dirid):
     else:
         rows.append([("⏰ အချိန်ချိန်း တင်", f"pubsched:{dirid}"),
                  ("📤 ကိုယ်တိုင် တင်မယ်", f"selfpub:{dirid}")])
+    rows.append([("✂️ Short ဖြတ်", f"short:{dirid}")])
     if done.get("youtube"):
         rows.append([("🔍 Copyright စစ် (YouTube)", f"pubchk:{dirid}"), ("🌐 Public ပြောင်း", f"pubpub:{dirid}")])
     if setup:
         rows.insert(1, setup)
     return "\n".join(lines), kb(*rows)
+
+def do_short(chat, dirid):
+    """A vertical cut of the hook. Shorts are what bring subscribers; the long one holds them."""
+    d = job_dir(dirid)
+    if not d:
+        send(chat, "ℹ️ ဒီ job မရှိတော့ပါ")
+        return
+    mid = send(chat, "✂️ Short ဖြတ်နေပါတယ်… (၁ မိနစ်ခန့်)")
+    r = subprocess.run([PY, os.path.join(HERE, "shorts.py"), d, "--secs", "50"],
+                       capture_output=True, text=True, timeout=900)
+    out = next((l[6:] for l in r.stdout.splitlines() if l.startswith("SHORT ")), "")
+    if r.returncode != 0 or not out or not os.path.exists(out):
+        edit(chat, mid, "❌ Short မရပါ: " + (r.stderr or r.stdout)[-300:])
+        return
+    api("deleteMessage", chat_id=chat, message_id=mid)
+    title = publish._read(d, "title.txt").splitlines()[0] if publish._read(d, "title.txt") else ""
+    send_file("sendVideo", "video", chat, out,
+              f"✂️ Short — {title[:120]}\n\n"
+              "YouTube app → ➕ → Upload → ခေါင်းစဉ်မှာ #Shorts ထည့်ပါ\n"
+              "စာသားထဲ full recap ရဲ့ link ထည့်ထားရင် ကြည့်သူ ကူးလာပါမယ်")
 
 def forget_me(chat):
     """Delete everything this bot holds about one person. The privacy policy promises it."""
@@ -1623,6 +1645,8 @@ def on_callback(cq):
             t, k = pub_screen(chat, dirid)
             retire_pub_screen(chat, keep=send(chat, t, k))
         threading.Thread(target=_open, daemon=True).start()
+    elif act == "short" and len(parts) == 2 and job_dir(parts[1]):
+        threading.Thread(target=do_short, args=(chat, parts[1]), daemon=True).start()
     elif act == "forgetme":
         gone = forget_me(chat)
         edit(chat, mid, "🗑 ဖျက်ပြီးပါပြီ — " + ("၊ ".join(gone) if gone else "ဖျက်စရာ မရှိပါ")

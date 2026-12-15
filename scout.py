@@ -17,6 +17,9 @@ import argparse, json, os, re, sys, urllib.parse, urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 SEEN = os.path.join(HERE, ".scout_seen.json")
+# A recap is at most 12 minutes and tracks its source, so a 20-minute film yields a 19-minute
+# recap and a 3-minute one yields nothing worth watching. Watch hours are views times minutes.
+MIN_SECS = 40 * 60
 ARCHIVE_SEARCH = "https://archive.org/advancedsearch.php"
 # archive.org collections whose whole point is that the films in them are out of copyright
 PD_COLLECTIONS = "feature_films OR film_noir OR silent_films OR classic_tv OR SciFi_Horror"
@@ -62,7 +65,7 @@ def youtube_cc(q, n, after="2015-01-01T00:00:00Z"):
     for v in (r2.json() or {}).get("items") or []:
         s, st = v["snippet"], v.get("statistics", {})
         secs = _iso_secs(v["contentDetails"]["duration"])
-        if secs < 40 * 60:                      # a recap needs a film, not a trailer
+        if secs < MIN_SECS:                     # a recap needs a film, not a trailer
             continue
         out.append({"url": f"https://www.youtube.com/watch?v={v['id']}", "title": s["title"],
                     "channel": s["channelTitle"], "secs": secs, "views": int(st.get("viewCount", 0)),
@@ -110,8 +113,11 @@ def archive_pd(q, n):
         ident = d.get("identifier")
         if not ident:
             continue
+        secs = runtime(ident)
+        if secs and secs < MIN_SECS:            # same rule as YouTube: a feature, not a short
+            continue
         out.append({"url": f"https://archive.org/details/{ident}", "title": str(d.get("title", ident))[:120],
-                    "channel": "archive.org", "secs": runtime(ident), "views": int(d.get("downloads", 0) or 0),
+                    "channel": "archive.org", "secs": secs, "views": int(d.get("downloads", 0) or 0),
                     "thumb": f"https://archive.org/services/img/{ident}",
                     "year": str(d.get("year", "") or ""), "licence": d.get("licenseurl", "public domain"),
                     "risk": "🟢", "why": "Public domain စုစည်းမှုထဲက — licence က item နဲ့ တွဲပါလာတယ်"})

@@ -2274,6 +2274,12 @@ def main():
         video = get_video(args.source, workdir)
         src_dur = media_info(video)["vdur"]
         log(f"source length: {src_dur/60:.1f} min")
+        if src_dur < 20 * 60:
+            # A recap tracks its source, and watch time is views times minutes. A three-minute
+            # clip cannot make a video that earns watch hours however good the recap is.
+            log(f"WARNING: a {src_dur/60:.0f} min source makes a recap of about "
+                f"{min(src_dur * 0.95, 720)/60:.0f} min — too short to build watch hours. "
+                f"Feed it a full film (/ideas finds ones that are free to use).")
         if args.cover_top is None or args.cover_bottom is None:
             ct, cb = detect_bands(video, src_dur)
             args.cover_top = ct if args.cover_top is None else args.cover_top
