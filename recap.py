@@ -1705,15 +1705,16 @@ def measure_lufs(path, af):
     return float(m[-1]) if m else -99.0
 
 def load_brand():
-    b = {"channel": "", "outro_text": LANG["outro"], "corner_logo": True}
+    b = {"channel": "", "outro_text": LANG["outro"], "intro_text": "", "corner_logo": True}
     try:
         cfg = json.load(open(os.path.join(BRAND_DIR, "brand.json")))
-        # outro_text may be one string (the Burmese channel's own) or {lang code: text}
-        outro = cfg.pop("outro_text", None)
-        if isinstance(outro, dict):
-            b["outro_text"] = outro.get(LANG_CODE, LANG["outro"])
-        elif isinstance(outro, str) and LANG_CODE == "my":
-            b["outro_text"] = outro
+        # outro_text and intro_text may be one string (the Burmese channel's own) or {lang: text}
+        for field, fallback in (("outro_text", LANG["outro"]), ("intro_text", "")):
+            v = cfg.pop(field, None)
+            if isinstance(v, dict):
+                b[field] = v.get(LANG_CODE, fallback)
+            elif isinstance(v, str) and LANG_CODE == "my":
+                b[field] = v
         b.update(cfg)
     except Exception:
         pass
@@ -2474,6 +2475,16 @@ def main():
         log(f"recap: {len(rec)} chars (~{len(rec)/TTS_CHARS_PER_SEC/60:.1f} min of speech)")
         title, names = title_and_names(rec, workdir)
         save("title.txt", title + "\n")
+        # The channel greeting is spoken and subtitled, but kept out of recap.txt: that file is
+        # what writes the YouTube description, and a greeting is not part of the story.
+        intro = load_brand()["intro_text"]
+        if intro and sents:
+            opener = [x.strip() for x in re.split(LANG["sent_re"], intro.format(title=title)) if x.strip()]
+            if opener:
+                sents = opener + sents
+                anchors = ([anchors[0]] * len(opener) + anchors) if anchors else anchors
+                para_end = [False] * len(opener) + para_end
+                log(f"intro: {len(opener)} greeting sentence(s) before the story")
         save("lang.txt", LANG_CODE + "\n")      # publish.py writes the description in the same language
         print("\033[1m[5/6] voiceover\033[0m", flush=True)
         nar_wav, nar_mp3, srt, total, spans, cues, used = voiceover(
