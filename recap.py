@@ -141,6 +141,7 @@ def media_info(path):
     fdur = float(j["format"].get("duration", 0) or 0)
     vdur = float(v[0].get("duration", 0) or 0) if v else 0.0
     return {"dur": fdur, "vdur": min(vdur or fdur, fdur),
+            "w": int(v[0].get("width", 0) or 0) if v else 0,
             "h": int(v[0].get("height", 0) or 0) if v else 0,
             "has_audio": bool(a),
             "channels": int(a[0].get("channels", 0)) if a else 0}
@@ -1871,52 +1872,76 @@ def esc(p):
 def detect_bands(video, dur, n=24):
     """Where a source has burned-in captions, a watermark or letterbox bars, as (top%, bottom%).
 
-    Those sit on the same rows in every frame and are full of small hard edges, while real scenery
-    moves and is mostly smooth, so an edge-density profile averaged over the video spikes exactly
-    on them. A fixed guess per site cannot work: the same site serves 9:16 and 16:9 posts whose
-    caption line lands at different heights.
+    Those sit on the same rows in every frame they appear in and are full of small hard edges,
+    while real scenery moves and is mostly smooth, so an edge-density profile spikes on them.
+    A fixed guess per site cannot work: the same site serves 9:16 and 16:9 posts whose caption
+    line lands at a different height.
+
+    A row counts as text when it is busy in a quarter of the frames, which catches a subtitle
+    only on screen while someone is speaking - an average over the whole video dilutes that one
+    away. Rows are then merged across small gaps, because the strokes of a line of text cluster
+    on its x-height and baseline with quiet rows between, and a band has to be thick enough to
+    be a line of text: loosening that is what starts cropping scenery off a clean film.
+
+    Letterbox bars are found by brightness instead. They are black in every frame, which no
+    stretch of picture is, so they need none of the guesswork the text rule does.
     """
     h = media_info(video)["h"]
     if not h:
         return 0.0, 0.0
-    acc, got = [0.0] * h, 0
+    lum, edge = [], []
     for i in range(n):
-        t = dur * (0.08 + 0.84 * i / max(n - 1, 1))
+        t = dur * (0.06 + 0.88 * i / max(n - 1, 1))
+        # one pass, two profiles: mean brightness per row and mean edge density per row
         d = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{t:.2f}", "-i", video, "-frames:v", "1",
-                            "-vf", f"format=gray,edgedetect=low=0.25:high=0.45,scale=1:{h}:flags=area",
+                            "-vf", f"format=gray,split[a][b];[a]scale=1:{h}:flags=area[l];"
+                                   f"[b]edgedetect=low=0.25:high=0.45,scale=1:{h}:flags=area[e];"
+                                   f"[l][e]hstack",
                             "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True).stdout
-        if len(d) < h:
-            continue
-        for y in range(h):
-            acc[y] += d[y] / 255
-        got += 1
-    if got < 4:
+        if len(d) >= 2 * h:
+            lum.append([d[2 * y] for y in range(h)])
+            edge.append([d[2 * y + 1] / 255 for y in range(h)])
+    if len(edge) < 4:
         log("band check: too few frames readable - cropping nothing")
         return 0.0, 0.0
-    rows = [a / got for a in acc]
-    mid = sorted(rows[int(h * .2):int(h * .8)])
-    thr = max(mid[len(mid) // 2] * 5, 0.010)
-    min_len, min_peak = max(3, int(h * .004)), max(thr * 3, 0.03)
 
-    def runs(lo, hi):
-        out, s = [], None
-        for y in range(lo, hi):
-            if rows[y] > thr:
-                s = y if s is None else s
-            elif s is not None:
-                out.append((s, y))
-                s = None
-        if s is not None:
-            out.append((s, hi))
-        return [(a, b) for a, b in out if b - a >= min_len and max(rows[a:b]) >= min_peak]
+    def bar(rows):
+        """How many rows from the start are black in nearly every frame."""
+        for k, ys in enumerate(rows):
+            if sum(1 for v in ys if v < 18) < len(ys) * 0.9:
+                return k
+        return 0
 
-    pad = int(h * .012)
-    top, bot = runs(0, int(h * .35)), runs(int(h * .55), h)
-    ct = min((top[-1][1] + pad) / h * 100, 20.0) if top else 0.0
-    cb = min((h - bot[0][0] + pad) / h * 100, 38.0) if bot else 0.0
+    dark_top = bar([[f[y] for f in lum] for y in range(int(h * .35))])
+    dark_bot = bar([[f[h - 1 - y] for f in lum] for y in range(int(h * .35))])
+
+    seen = [0] * h
+    for f in edge:
+        mid = sorted(f[int(h * .2):int(h * .8)])
+        thr = max(mid[len(mid) // 2] * 6, 0.04)
+        for y in range(h):
+            if f[y] > thr:
+                seen[y] += 1
+    hot = [y for y in range(h) if seen[y] / len(edge) >= 0.25]
+    gap, span, pad = int(h * .03), int(h * .01), int(h * .012)
+
+    def bands(lo, hi):
+        out = []
+        for y in (y for y in hot if lo <= y < hi):
+            if out and y - out[-1][1] <= gap:
+                out[-1][1] = y
+            else:
+                out.append([y, y])
+        return [(x, z) for x, z in out if z - x >= span]
+
+    top, bot = bands(0, int(h * .35)), bands(int(h * .55), h)
+    ct = min(max((top[-1][1] + pad) / h * 100 if top else 0.0, dark_top / h * 100), 20.0)
+    cb = min(max((h - bot[0][0] + pad) / h * 100 if bot else 0.0, dark_bot / h * 100), 38.0)
     if ct + cb > 45:
         cb = max(0.0, 45 - ct)
-    where = ", ".join(f"y{a}-{b}" for a, b in top + bot)
+    where = ", ".join([f"y{x}-{z}" for x, z in top + bot]
+                      + ([f"{dark_top}px black bar"] if dark_top else [])
+                      + ([f"{dark_bot}px black bar"] if dark_bot else []))
     log(f"band check: top {ct:.1f}% / bottom {cb:.1f}%"
         + (f" (burned-in rows {where})" if where else " - nothing burned in"))
     return ct, cb
@@ -1944,11 +1969,16 @@ def render(video, narration, total, spans, anchors, cues, out, title="", names=(
     else:
         W, H = (1920, 1080) if crop_h >= 900 else (1280, 720)
     ct, cb = cover_top / 100, cover_bottom / 100
-    band = int(round(H * 0.20 / 2)) * 2 if cb > 0 else 0
+    # A band of its own for the subtitles, but only for a source taller than the canvas: anything
+    # wider already letterboxes and the cue lands in that bar. Keying this off "we cropped
+    # something" would carve 20% out of a 16:9 film just because it had a logo in the corner.
+    tall = info["w"] and info["h"] and info["w"] / (info["h"] * max(1 - ct - cb, 0.01)) < W / H
+    band = int(round(H * 0.20 / 2)) * 2 if tall else 0
     ph = H - band
     crop_vf = crop_filter(cover_top, cover_bottom)
     if crop_vf:
-        log(f"cropping off top {cover_top:.0f}% / bottom {cover_bottom:.0f}% (watermark, original subs)")
+        log(f"cropping off top {cover_top:.1f}% / bottom {cover_bottom:.1f}%"
+            + (f", subtitles in their own {band}px band" if band else ", subtitles over the picture"))
     vf_base = ",".join(x for x in [crop_vf,
                                    f"scale={W}:{ph}:force_original_aspect_ratio=decrease",
                                    "scale=trunc(iw/2)*2:trunc(ih/2)*2",
