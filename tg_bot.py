@@ -828,7 +828,10 @@ def do_ytdevice(chat):
     """Google's device flow: they tap a link, approve, and the bot notices - nothing to copy back."""
     stop_ytpoll(chat)
     env = {**os.environ, "RECAP_YT_TOKEN": yt_token(chat, own=True)}
-    r = subprocess.run([PY, os.path.join(HERE, "publish.py"), "device", "start"],
+    # A member is asked only for upload rights: the consent screen then offers to hand over
+    # video uploads instead of the whole account, which is what people balk at.
+    scope = "full" if chat in ADMINS else "upload"
+    r = subprocess.run([PY, os.path.join(HERE, "publish.py"), "device", "start", "--scope", scope],
                        capture_output=True, text=True, env=env)
     if r.returncode != 0:
         send(chat, "❌ " + (r.stderr or r.stdout)[-300:])
@@ -843,7 +846,9 @@ def do_ytdevice(chat):
                      f"2️⃣ ဒီ code ကို ထည့်ပါ — <b>နှိပ်လိုက်ရင် copy ဖြစ်သွားမယ်</b>\n\n"
                      f"<code>{html.escape(code)}</code>\n\n"
                      f"3️⃣ သင့် channel account နဲ့ ခွင့်ပြုပါ\n\n"
-                     f"ℹ️ \"Google hasn't verified this app\" ပြရင် <b>Advanced → Go to…</b> "
+                     + ("" if chat in ADMINS else
+                        "🔒 တောင်းတာက <b>video တင်ခွင့်</b> ပဲပါ — account တစ်ခုလုံး မဟုတ်ပါဘူး။\n")
+                     + f"ℹ️ \"Google hasn't verified this app\" ပြရင် <b>Advanced → Go to…</b> "
                      f"နှိပ်ပါ — ဒါက channel ပိုင်ရှင်ရဲ့ ကိုယ်ပိုင် app ပါ။\n"
                      f"⏳ ဒီ code က {mins} မိနစ် သက်တမ်းရှိပါတယ်။ ပြီးတာနဲ့ ဒီစာကို အလိုလို ပြောင်းပါမယ်။",
                kb([("🌐 google.com/device ဖွင့်", link)], [("✖️ မလုပ်တော့ဘူး", "ytcancel")]),

@@ -202,7 +202,13 @@ def _token_client():
 def have_device_flow():
     return os.path.exists(YT_TV_CLIENT)
 
-YT_SCOPE = "https://www.googleapis.com/auth/youtube"
+# Two scopes, because the consent screen reads very differently. "youtube" says Google is handing
+# over the account; "youtube.upload" says it is handing over video uploads. Uploading, setting a
+# thumbnail and scheduling with publishAt all work on the narrow one - only flipping an already
+# uploaded video to public needs the wide one, and that is the owner's job anyway.
+YT_SCOPES = {"full": "https://www.googleapis.com/auth/youtube",
+             "upload": "https://www.googleapis.com/auth/youtube.upload"}
+YT_SCOPE = YT_SCOPES["full"]
 PASTE_PORT = 8731      # nothing listens on it: the phone's browser fails and leaves ?code= in the bar
 
 def _yt_url(redirect):
@@ -249,12 +255,13 @@ def auth_paste_youtube(pasted):
     _yt_exchange(code, f"http://127.0.0.1:{PASTE_PORT}")
     say("YouTube connected.")
 
-def device_start():
+def device_start(scope="full"):
     """Ask Google for a short code the person types on any device, and print it as JSON."""
     import requests
     c = _yt_client("tv")
     r = requests.post("https://oauth2.googleapis.com/device/code",
-                      data={"client_id": c["client_id"], "scope": YT_SCOPE}, timeout=30)
+                      data={"client_id": c["client_id"],
+                            "scope": YT_SCOPES.get(scope, YT_SCOPE)}, timeout=30)
     if r.status_code != 200:
         fail(f"device code refused: {r.text[:300]}")
     say(json.dumps(r.json()))
@@ -617,6 +624,8 @@ def main():
     ap.add_argument("--privacy", choices=["private", "unlisted", "public"], default="private")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--expires", type=int, default=1800, help="device poll: seconds the code stays valid")
+    ap.add_argument("--scope", choices=["full", "upload"], default="full",
+                    help="device start: how much the consent screen asks for")
     ap.add_argument("--publish-at", default="", help="upload: RFC3339 UTC time to go public, e.g. 2026-12-16T12:00:00Z")
     args = ap.parse_args()
     if args.cmd == "status":
@@ -647,8 +656,8 @@ def main():
     elif args.cmd == "whoami":
         whoami()
     elif args.cmd == "device":
-        device_start() if args.a == "start" else device_poll(args.b or fail("device poll <code>"),
-                                                            expires=args.expires)
+        device_start(args.scope) if args.a == "start" else device_poll(
+            args.b or fail("device poll <code>"), expires=args.expires)
     elif args.cmd == "authcode":
         auth_paste_youtube(args.b or "") if args.a == "youtube" else fail("authcode youtube <code>")
     else:
