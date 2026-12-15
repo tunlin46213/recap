@@ -17,6 +17,8 @@ re-voice it, get another thumbnail or download the HD file.
 """
 import os, sys, json, re, time, threading, queue, subprocess, signal, uuid, html
 import urllib.request, urllib.parse, urllib.error
+import requests
+from concurrent.futures import ThreadPoolExecutor
 import importlib.util, shutil
 import publish
 
@@ -126,23 +128,30 @@ HELP = ("🎬 Recap bot\n\n"
 def log(*a): print(time.strftime("%H:%M:%S"), *a, flush=True)
 
 # ---------- Telegram API ----------
+# One session, kept open. Every call used to open its own connection, and from here the TCP
+# handshake plus TLS costs 0.5-2s before a single byte of the request is sent - which is most of
+# the wait after pressing a button, since a press is two calls.
+_SESSION = requests.Session()
+_SESSION.headers["Connection"] = "keep-alive"
+_POLL = requests.Session()          # the 50s long poll must not hold the session everything shares
+_POLL.headers["Connection"] = "keep-alive"
+
+POOL = ThreadPoolExecutor(max_workers=4)      # updates are handled off the polling loop
+
 def api(method, retries=3, **params):
     """Call the Bot API. Never raises: network errors are retried, then returned as ok=False."""
     params = {k: (json.dumps(v) if isinstance(v, (dict, list)) else v)
               for k, v in params.items() if v is not None}
-    data = urllib.parse.urlencode(params).encode()
+    sess = _POLL if method == "getUpdates" else _SESSION
     err = None
     for attempt in range(retries):
-        req = urllib.request.Request(f"{API}/{method}", data=data)
         try:
-            with urllib.request.urlopen(req, timeout=70) as r:
-                return json.load(r)
-        except urllib.error.HTTPError as e:
+            r = sess.post(f"{API}/{method}", data=params, timeout=70)
             try:
-                return json.load(e)
-            except Exception:
-                return {"ok": False, "description": f"HTTP {e.code}"}
-        except Exception as e:          # connection reset, timeout, DNS, bad JSON …
+                return r.json()
+            except ValueError:
+                return {"ok": False, "description": f"HTTP {r.status_code}"}
+        except Exception as e:          # connection reset, timeout, DNS …
             err = e
             time.sleep(2 * (attempt + 1))
     log(f"{method} network error: {err}")
@@ -1488,7 +1497,8 @@ def on_callback(cq):
     msg = cq.get("message") or {}
     chat = msg.get("chat", {}).get("id")
     mid = msg.get("message_id")
-    api("answerCallbackQuery", callback_query_id=cq["id"])
+    threading.Thread(target=api, args=("answerCallbackQuery",),
+                     kwargs={"callback_query_id": cq["id"]}, daemon=True).start()
     who = msg.get("from") or {}
     name = " ".join(x for x in (who.get("first_name"), who.get("last_name")) if x) \
         or who.get("username") or str(chat)
@@ -2028,13 +2038,17 @@ def main():
             continue
         for u in r["result"]:
             offset = u["update_id"] + 1
-            try:
-                if u.get("callback_query"):
-                    on_callback(u["callback_query"])
-                else:
-                    handle(u.get("message"))
-            except Exception as e:
-                log(f"handle error: {e}")
+            # Handlers used to run in this loop, so a press that took five seconds delayed every
+            # other press behind it. Hand each update to a worker and go back to polling.
+            def work(upd=u):
+                try:
+                    if upd.get("callback_query"):
+                        on_callback(upd["callback_query"])
+                    else:
+                        handle(upd.get("message"))
+                except Exception as e:
+                    log(f"handle error: {e}")
+            POOL.submit(work)
 
 if __name__ == "__main__":
     try:
