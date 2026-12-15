@@ -1078,7 +1078,12 @@ def title_and_names(script, workdir):
 # Free-tier quotas are per model (3 requests/min, 10 requests/day each), so the models below are
 # used in order: a recap goes to the first model with enough requests left today.
 GEMINI_TTS_MODELS = ["gemini-3.8-flash-tts"]
-GEMINI_DAILY = 10
+# Google's own figure, read off a 429: "limit: 20 ... requests per day limit exceeded on Free
+# Tier". It is counted PerProjectPerModel, not per key - so keys that share a Google Cloud project
+# share one allowance of 20, and the usable total is 20 x (number of projects), not x (number of
+# keys). Nothing in the API says which project a key belongs to, so a key is only known to be out
+# when Google says so.
+GEMINI_DAILY = 20
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent"
 GEMINI_VOICES = {"male": "Charon", "female": "Kore"}
 ENGINE_CPS = {"edge": 15.0, "gemini": 15.0}   # legacy default; the per-language cps in LANGS wins

@@ -660,12 +660,20 @@ def quota_screen():
     out, jobs_left = [], []
     for kind, head, models in groups:
         total = cap * len(keys) * len(models)
-        spent = sum(used.get(r._kid(k), {}).get(m, 0) for k in keys for m in models)
+        spent = sum(min(used.get(r._kid(k), {}).get(m, 0), cap) for k in keys for m in models)
         left = total - spent
         dead = sum(1 for k in keys if all(used.get(r._kid(k), {}).get(m, 0) >= cap for m in models))
         mark = "🟢" if left > total * 0.5 else "🟡" if left > total * 0.2 else "🔴"
         out.append(f"{mark} {head}  {bar(left, total)}  {left}/{total}"
                    + (f"  ({dead}/{len(keys)} key ကုန်)" if dead else ""))
+        # The totals hide which model is actually short: the first one is the good one, and when
+        # it runs out the work carries on with weaker fallbacks without the number moving.
+        for m in models:
+            ms = sum(min(used.get(r._kid(k), {}).get(m, 0), cap) for k in keys)
+            gone = sum(1 for k in keys if used.get(r._kid(k), {}).get(m, 0) >= cap)
+            if ms:
+                out.append(f"      └ {m}: ကျန် {cap * len(keys) - ms}"
+                           + (f" · key {gone}/{len(keys)} ကုန်" if gone else ""))
         jobs_left.append(left // JOB_COST[kind])
 
     n = min(jobs_left)
@@ -682,7 +690,9 @@ def quota_screen():
     other = [f"🎧 Groq Whisper (စာသားပြောင်း): {'✅ key ရှိ' if r.GROQ_KEY else '❌ key မရှိ'}",
              f"🤖 FreeModel / Claude (ပြင်ဆင်မှု): {'✅ key ရှိ' if r.FM_KEY else '❌ key မရှိ'}",
              "   (ဒီနှစ်ခုက ကျန်ရှိမှု ပြန်မပြောလို့ ရေတွက်လို့ မရပါ)"]
-    text = (f"🔑 Quota — Gemini key {len(keys)} ခု × model တစ်ခုစီ {cap} ကြိမ်\n\n"
+    text = (f"🔑 Quota — Gemini key {len(keys)} ခု · model တစ်ခုစီ တစ်ရက် {cap} ကြိမ်\n"
+            "⚠️ Google က key အလိုက် မဟုတ်ဘဲ project အလိုက် ရေတွက်ပါတယ် — "
+            "key တွေ project တူရင် အောက်က ဂဏန်းက အမှန်ထက် များနေပါမယ်\n\n"
             + "\n".join(out)
             + f"\n\n{verdict}" + (f"\n   ကန့်သတ်နေတာ: {', '.join(tight)}" if n < 3 else "")
             + "\n\n" + "\n".join(other)
