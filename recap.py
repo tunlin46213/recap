@@ -127,7 +127,12 @@ MOBILE_UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit
              "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1")
 REDNOTE_RE = r"xhslink\.com|xiaohongshu\.com|rednote\.com|xhs\.cn"
 
-def log(msg): print(f"  \033[36m->\033[0m {msg}", flush=True)
+_T0 = time.time()
+
+def log(msg):
+    """Every line carries minutes since the job started. Without it, finding out that the script
+    stage ate 73% of a three-hour run meant reading file timestamps off the output directory."""
+    print(f"  \033[90m{(time.time() - _T0) / 60:5.1f}m\033[0m \033[36m->\033[0m {msg}", flush=True)
 def die(msg): print(f"\033[31mERROR:\033[0m {msg}", file=sys.stderr, flush=True); sys.exit(1)
 
 def run(cmd, **kw):

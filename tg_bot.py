@@ -304,7 +304,7 @@ def run_job(job):
         cmd += ["--script", os.path.join(JOBS_DIR, job["redo"], "recap_marked.txt")]
     log(f"job start {jid} chat={chat} url={url} opts={o}")
     t0 = time.time()
-    stage = {"k": 0, "name": ""}
+    stage, warned = {"k": 0, "name": ""}, False
 
     def text():
         if stage["k"]:
@@ -336,6 +336,12 @@ def run_job(job):
             if m:
                 stage["k"], stage["name"] = int(m.group(1)), m.group(2)
                 edit(chat, mid, text(), cancel_kb(job))
+            # A warning in run.log is a warning nobody sees. The short-source one in particular
+            # arrives while there is still time to stop and pick a longer film.
+            if "WARNING:" in line and not warned:
+                warned = True
+                send(chat, "⚠️ " + line.split("WARNING:", 1)[1].strip()[:300],
+                     cancel_kb(job))
         p.wait()
     finally:
         with hb_lock:
