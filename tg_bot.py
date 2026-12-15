@@ -48,11 +48,11 @@ MAX_MB = 1900 if LOCAL else 48   # cloud Bot API: 50 MB upload limit
 ADMINS = {int(x) for x in os.environ.get("ALLOWED_CHAT_IDS", "6236863160").split(",") if x.strip()}
 USERS_FILE = os.path.join(HERE, ".bot_users.json")
 
-ROLES = {"member": "👤 member — recap လုပ်လို့ရ၊ တင်လို့ မရ",
-         "publisher": "⭐ publisher — recap လုပ်ပြီး channel ပေါ် တင်လို့ရ"}
+ROLES = {"member": "👤 member — recap လုပ်၊ တင်၊ ဆက်တင်ပြောင်း — အကုန်ရ "
+                   "(ဘယ်သူ့ကို သုံးခွင့်ပေးမလဲ ဆိုတာပဲ မရ)"}
 
 def guests():
-    """Chat ids an admin has let in: {id: {"name": str, "role": "member"|"publisher"}}."""
+    """Chat ids an admin has let in: {id: {"name": str, "role": "member"}}."""
     try:
         raw = json.load(open(USERS_FILE))
     except Exception:
@@ -62,12 +62,14 @@ def guests():
         if isinstance(v, str):                 # the first version stored just a name
             v = {"name": v, "role": "member"}
         v.setdefault("name", str(k))
-        v.setdefault("role", "member")
+        if v.get("role") not in ROLES:         # "publisher" from when there were three roles
+            v["role"] = "member"
         out[int(k)] = v
     return out
 
 def save_guests(d):
     json.dump({str(k): v for k, v in d.items()}, open(USERS_FILE, "w"), ensure_ascii=False)
+    os.chmod(USERS_FILE, 0o600)
 
 def may_use(chat):
     return chat in ADMINS or chat in guests()
@@ -76,11 +78,22 @@ def role_of(chat):
     return "admin" if chat in ADMINS else (guests().get(chat) or {}).get("role")
 
 def can_publish(chat):
-    """Publishing spends the owner's YouTube account, so it is not given out with mere access."""
-    return role_of(chat) in ("admin", "publisher")
+    """Everyone let in may publish; what separates an admin is deciding who is let in."""
+    return may_use(chat)
 
 URL_RE = re.compile(r"https?://\S+")
-SUPPORTED_RE = re.compile(r"youtube\.com|youtu\.be|xhslink\.com|xiaohongshu\.com|rednote\.com|xhs\.cn")
+# Match the host, not the text. "http://127.0.0.1:8080/admin?x=youtube.com" contains "youtube.com"
+# and a substring test waves it through to yt-dlp, which will dutifully fetch whatever is behind
+# it - the bot runs on a machine with things on localhost that nobody invited a guest to read.
+SOURCE_HOSTS = ("youtube.com", "youtu.be", "xhslink.com", "xiaohongshu.com", "rednote.com",
+                "xhs.cn", "archive.org")
+
+def supported(url):
+    try:
+        h = (urllib.parse.urlparse(url).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return False
+    return any(h == d or h.endswith("." + d) for d in SOURCE_HOSTS)
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 DIRID_RE = re.compile(r"^\d{8}-\d{6}_-?\d+$")
 STAGES = {"source": "video ဆွဲယူနေသည်", "audio": "audio ထုတ်နေသည်",
@@ -153,7 +166,10 @@ def send_file(method, field, chat, path, caption="", markup=None):
         cmd += ["--form-string", f"reply_markup={json.dumps(markup)}"]
     if method == "sendVideo":
         cmd += ["-F", "supports_streaming=true"]
-    r = subprocess.run(cmd + [f"{API}/{method}"], capture_output=True, text=True)
+    # The bot token lives in the URL, and anything in argv is readable from `ps` by any local
+    # user, so hand curl the address on stdin instead.
+    r = subprocess.run(cmd + ["-K", "-"], input=f'url = "{API}/{method}"\n',
+                       capture_output=True, text=True)
     try:
         ok = json.loads(r.stdout).get("ok")
     except Exception:
@@ -443,21 +459,18 @@ def ask_lang(chat, url):
 
 def users_screen():
     g = guests()
-    icon = {"publisher": "⭐", "member": "👤"}
+    icon = {"member": "👤"}
     lines = ["👥 သုံးခွင့်ရှိသူများ\n"]
     lines += [f"👑 {i} — admin" for i in sorted(ADMINS)]
-    lines += [f"{icon[v['role']]} {v['name']} — {i} ({v['role']})"
+    lines += [f"{icon.get(v.get('role'), '👤')} {v['name']} — {i}"
               + ("  📺 ကိုယ်ပိုင် channel" if has_own_channel(i) else "")
               for i, v in sorted(g.items(), key=lambda kv: str(kv[1]['name']))]
     if not g:
         lines.append("ဧည့်သည် မရှိသေးပါ")
     lines.append("\n" + "\n".join(ROLES.values()))
     lines.append("\nလူအသစ် ထည့်ဖို့: သူ့ကို bot ဆီ စာပို့ခိုင်းပါ — ✅ ခလုတ် ရောက်လာပါမယ်")
-    rows = []
-    for i, v in sorted(g.items(), key=lambda kv: str(kv[1]["name"])):
-        nxt = "member" if v["role"] == "publisher" else "publisher"
-        rows.append([(f"{icon[nxt]} {str(v['name'])[:12]} → {nxt}", f"role:{i}:{nxt}"),
-                     (f"🚫 ပိတ်", f"deny:{i}")])
+    rows = [[(f"🚫 {str(v['name'])[:16]} ကို ပိတ်", f"deny:{i}")]
+            for i, v in sorted(g.items(), key=lambda kv: str(kv[1]["name"]))]
     rows.append([("🔄 Refresh", "users")])
     return "\n".join(lines), kb(*rows)
 
@@ -558,9 +571,7 @@ def menu_screen(chat):
             f"🔊 မူရင်းနောက်ခံအသံ: {'ပိတ်' if s['bg'] == 'none' else 'ဖွင့်'}\n"
             f"📺 Quality: {s['quality']}\n🎧 Audio-only: {'ဖွင့်' if s['audio'] else 'ပိတ်'}\n\n"
             "နှိပ်ပြီး ပြောင်းပါ။ နောက် job တွေကစပြီး သက်ရောက်ပါမယ်။")
-    extra = [("📚 Style bank", "bank")]
-    if can_publish(chat):
-        extra.append(("🔑 YouTube channel", "ytlogin"))
+    extra = [("📚 Style bank", "bank"), ("🔑 YouTube channel", "ytlogin")]
     rows = [langs, voices, styles, music, bgrow, qual, audio, extra]
     if chat in ADMINS:
         rows.append([("👥 သုံးခွင့်ရှိသူများ", "users"), ("📊 Queue", "queue")])
@@ -784,8 +795,8 @@ def yt_token(chat, own=False):
     """Which refresh token this person publishes with.
 
     The admin signs the channel account in and that token is what everyone falls back to. A
-    publisher who signs in gets a file of their own, and from then on their uploads land on
-    their channel instead.
+    member who signs in gets a file of their own, and from then on their uploads land on their
+    channel instead.
     """
     mine = os.path.join(HERE, f".youtube_token.{chat}.json")
     shared = os.path.join(HERE, ".youtube_token.json")
@@ -869,7 +880,7 @@ def do_ytcode(chat, pasted):
 def do_bankadd(chat, line):
     """`lang | channel name | url [url ...]` -> build_bank.py, which fetches the channel's own captions."""
     parts = [x.strip() for x in line.split("|")]
-    urls = parts[2].split() if len(parts) > 2 else []
+    urls = [u for u in (parts[2].split() if len(parts) > 2 else []) if supported(u)]
     if len(parts) < 3 or parts[0] not in dict(OUT_LANGS) or not urls:
         send(chat, "❓ ပုံစံက:  km | Romdoul Movies | https://youtu.be/xxxx\n"
                    "(ဘာသာစကား " + " / ".join(c for c, _ in OUT_LANGS) + ")", bank_kb())
@@ -1125,6 +1136,7 @@ def ideas_cfg():
 
 def save_ideas_cfg(d):
     json.dump(d, open(IDEAS_FILE, "w"))
+    os.chmod(IDEAS_FILE, 0o600)
 
 def ideas_subscribed(chat):
     return chat in ideas_cfg()["subs"]
@@ -1415,9 +1427,6 @@ def on_callback(cq):
     elif act == "bank":
         edit(chat, mid, bank_screen(), bank_kb())
     elif act == "bankadd":
-        if chat not in ADMINS:
-            send(chat, "⛔ style bank က admin အတွက်ပါ")
-            return
         PENDING_BANK.add(chat)
         send(chat, "📚 Channel တစ်ခု ထည့်မယ် — ဒီပုံစံအတိုင်း ပို့ပါ:\n\n"
                    "km | Romdoul Movies | https://youtu.be/xxxx https://youtu.be/yyyy\n\n"
@@ -1609,18 +1618,6 @@ def on_callback(cq):
             save_guests(g)
             push_commands()
             edit(chat, mid, f"🚫 {who} ကို ပိတ်လိုက်ပြီ")
-    elif act == "role" and len(parts) == 3 and parts[1].lstrip("-").isdigit() and parts[2] in ROLES:
-        if chat not in ADMINS:
-            return
-        g = guests()
-        who = int(parts[1])
-        if who in g:
-            g[who]["role"] = parts[2]
-            save_guests(g)
-            push_commands()                       # their command list follows their role
-            send(who, f"ℹ️ သင့်အဆင့် {parts[2]} ဖြစ်သွားပါပြီ။\n"
-                      + ("YouTube/TikTok တင်လို့ ရပါပြီ။" if parts[2] == "publisher"
-                         else "YouTube/TikTok တင်ခွင့် မရှိတော့ပါ။"))
         t, k = users_screen()
         edit(chat, mid, t, k)
     elif act == "users":
@@ -1770,8 +1767,7 @@ def handle(msg):
     elif cmd == "/bank":
         send(chat, bank_screen(), bank_kb())
     elif cmd == "/ytlogin":
-        if not can_publish(chat):
-            send(chat, "⛔ ဒါက publisher နဲ့ admin အတွက်ပါ")
+        if not may_use(chat):
             return
         if publish.have_device_flow():
             threading.Thread(target=do_ytdevice, args=(chat,), daemon=True).start()
@@ -1797,7 +1793,7 @@ def handle(msg):
         title = " | ".join(x.strip() for x in text.replace("\n", "|").split("|") if x.strip())
         threading.Thread(target=do_aithumb, args=(chat, dirid, title), daemon=True).start()
     else:
-        urls = list(dict.fromkeys(u.rstrip(").,;]") for u in URL_RE.findall(text) if SUPPORTED_RE.search(u)))
+        urls = list(dict.fromkeys(u.rstrip(").,;]") for u in URL_RE.findall(text) if supported(u)))
         if urls:
             for u in urls:
                 ask_lang(chat, u)
@@ -1813,15 +1809,14 @@ def handle(msg):
 LABELS = {"ideas": "ရုပ်ရှင် ရှာ (copyright လွတ်)", "trends": "ဘာတွေ ရေပန်းစားနေလဲ",
           "publish": "YouTube/TikTok တင်", "aithumb": "AI Thumbnail ထုတ်",
           "status": "အခြေအနေ · queue · quota", "menu": "ဆက်တင်", "help": "အကူအညီ"}
-MENUS = {"admin":     ["ideas", "trends", "publish", "aithumb", "status", "menu", "help"],
-         "publisher": ["ideas", "publish", "status", "menu", "help"],
-         "member":    ["ideas", "status", "menu", "help"]}
+MENUS = {"admin":  ["ideas", "trends", "publish", "aithumb", "status", "menu", "help"],
+         "member": ["ideas", "trends", "publish", "aithumb", "status", "menu", "help"]}
 COMMANDS = [(c, LABELS[c]) for c in MENUS["member"]]
 
 def push_commands():
     """Give every known chat the menu for its role, and anyone else the member one."""
     def payload(role):
-        return [{"command": c, "description": LABELS[c]} for c in MENUS[role]]
+        return [{"command": c, "description": LABELS[c]} for c in MENUS.get(role, MENUS["member"])]
     api("setMyCommands", commands=payload("member"))
     for chat in list(ADMINS) + list(guests()):
         api("setMyCommands", commands=payload(role_of(chat) or "member"),
