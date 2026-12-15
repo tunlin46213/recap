@@ -5,6 +5,7 @@
 .gemini_keys
 .elevenlabs_key
 .youtube_client.json
+.youtube_tv_client.json
 .youtube_token.json
 .youtube_token.*.json
 .tiktok_client.json
