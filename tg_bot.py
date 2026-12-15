@@ -1093,20 +1093,35 @@ SETUP_TEXT = {
                "⚠️ TikTok audit မအောင်သေးတဲ့ app က private (SELF_ONLY) ပဲ တင်ခွင့်ရတယ်။ Public အတွက် app audit လိုတယ်။ "
                "Sandbox အတွင်းမှာ ကိုယ့် TikTok account ကို target user အဖြစ် ထည့်ထားရမယ်။")}
 
+DESCRIBING = {}                 # dirid -> the chat already waiting on it
+_DESC_LOCK = threading.Lock()
+
 def do_describe(chat, dirid, force=False, announce=True):
     """Write publish.json (AI description) and show it with the publish button."""
     d = job_dir(dirid)
     if not d:
         return
+    # Writing a description is a Gemini call over the whole script and takes minutes. Pressing
+    # /publish again while it runs used to start a second identical one, silently.
+    with _DESC_LOCK:
+        if dirid in DESCRIBING:
+            send(chat, "⏳ Description ရေးနေတုန်းပါ — ပြီးတာနဲ့ ပြပါမယ်")
+            return
+        DESCRIBING[dirid] = chat
+    mid = send(chat, "📝 Description ရေးနေပါတယ်… (၁–၃ မိနစ်)")
     try:
         r = subprocess.run([PY, os.path.join(HERE, "publish.py"), "describe", d] + (["--force"] if force else []),
                            capture_output=True, text=True, timeout=600)
     except subprocess.TimeoutExpired:
-        send(chat, "❌ Description ရေးတာ အချိန်ကြာလွန်းလို့ ရပ်လိုက်ပြီ")
+        edit(chat, mid, "❌ Description ရေးတာ အချိန်ကြာလွန်းလို့ ရပ်လိုက်ပြီ")
         return
+    finally:
+        with _DESC_LOCK:
+            DESCRIBING.pop(dirid, None)
     if r.returncode != 0 or not os.path.exists(os.path.join(d, "publish.json")):
-        send(chat, "❌ Description မရပါ\n" + (r.stderr or r.stdout)[-300:])
+        edit(chat, mid, "❌ Description မရပါ\n" + (r.stderr or r.stdout)[-300:])
         return
+    api("deleteMessage", chat_id=chat, message_id=mid)
     if announce:
         text, markup = pub_screen(chat, dirid)
         send(chat, text, markup)

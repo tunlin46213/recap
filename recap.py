@@ -632,16 +632,33 @@ RECAP_VOICES = {"my": RECAP_VOICE_MY, "km": RECAP_VOICE_KM, "en": RECAP_VOICE_EN
 def recap_voice():
     return RECAP_VOICES[LANG_CODE]
 
-GEMINI_TEXT_FALLBACK = ["gemini-flash-latest", "gemini-3.5-flash", "gemini-3-flash-preview"]
+# Each model carries its own 20-a-day, so a short list throws quota away: with four names the
+# day ran out while seven other models sat untouched. Ordered by what a Burmese test actually
+# showed - the lite models answered in 2s against 8-10s for the rest, with the same clean spoken
+# Burmese and better instruction-following - and wide enough that a model being overloaded, which
+# several were when this was measured, just moves to the next one.
+GEMINI_TEXT_FALLBACK = ["gemini-3.7-flash", "gemini-3.6-flash", "gemini-flash-latest",
+                        "gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-flash-lite-latest",
+                        "gemini-3.5-flash-lite", "gemini-3-flash-preview",
+                        "gemini-3.1-flash-lite-preview"]
 
-def gemini_text(prompt, workdir, tag, model=GEMINI_TEXT_MODEL, json_out=False, temperature=0.7):
+def gemini_text(prompt, workdir, tag, model=GEMINI_TEXT_MODEL, json_out=False, temperature=0.7,
+                deadline=0.0):
     """Gemini text request: the preferred model first, then the other flash models, over every key,
-    whenever a daily quota is used up. None when everything is exhausted."""
+    whenever a daily quota is used up. None when everything is exhausted.
+
+    `deadline` (seconds) is for callers that have a usable answer without Gemini - a description
+    can be cut from the script - and would rather take it than wait out every model on a bad day.
+    """
     keys = gemini_keys()
     used = gemini_usage()["used"]
+    stop = time.time() + deadline if deadline else 0
     spent = lambda m, key: used.get(_kid(key), {}).get(m, 0) >= GEMINI_DAILY
     for m in [model] + [x for x in GEMINI_TEXT_FALLBACK if x != model]:
         for ki, key in enumerate(keys or [""]):
+            if stop and time.time() > stop:
+                log(f"Gemini text: gave up after {deadline:.0f}s - the caller has a fallback")
+                return None
             if key and spent(m, key):
                 continue                    # already out for today: asking again just burns time
             out = _gemini_text_one(prompt, workdir, tag, m, json_out, temperature, key)
@@ -682,6 +699,16 @@ def _gemini_text_one(prompt, workdir, tag, model, json_out, temperature, key):
             if "PerDay" in txt:
                 gemini_count(key, model, full=True)     # remember, so the next call skips this pair
                 log(f"Gemini text: {model} daily free quota used up"); return None
+            # "This model is currently experiencing high demand" is about the model, not the key,
+            # so waiting out five escalating backoffs and then trying the same model on the next
+            # key wastes minutes to learn nothing. Give it one short retry, then let the caller
+            # move on to a different model - which may well be free.
+            if "UNAVAILABLE" in txt or "high demand" in txt:
+                if attempt == 0:
+                    log(f"Gemini text: {model} is overloaded, one retry")
+                    time.sleep(4)
+                    continue
+                log(f"Gemini text: {model} is overloaded - trying another model"); return None
             m = re.search(r"retry in ([\d.]+)s", txt)
             wait = min(float(m[1]) + 1 if m else 15 * (attempt + 1), 90)
             log(f"Gemini text: busy/rate limit, waiting {wait:.0f}s"); time.sleep(wait)

@@ -134,7 +134,9 @@ def describe(d, force=False):
         'you need to know what happens. DO NOT reveal the ending or who wins; stop on a cliffhanger question.",\n'
         ' "hashtags": ["5-6 hashtags starting with #, ALL of them in ' + lang + ' - no English words at '
         'all - relevant to this film\'s genre/setting"]}')
-    out = recap.gemini_text(prompt, d, "describe", json_out=True, temperature=0.8)
+    # A description is nice to have, not required: there is a perfectly serviceable one in the
+    # first sentences of the script, and waiting ten minutes for a better one helps nobody.
+    out = recap.gemini_text(prompt, d, "describe", json_out=True, temperature=0.8, deadline=90)
     info = None
     try:
         info = json.loads(re.search(r"\{.*\}", out or "", re.S).group(0))
