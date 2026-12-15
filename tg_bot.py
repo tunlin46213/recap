@@ -104,6 +104,7 @@ HELP = ("🎬 Recap bot\n\n"
         "/quota – Gemini၊ Groq၊ FreeModel quota အခြေအနေ\n"
         "/publish – နောက်ဆုံး recap ကို YouTube/TikTok တင်ရန် (description အလိုအလျောက်)\n"
         "/aithumb – နောက်ဆုံး recap အတွက် AI thumbnail + title ရွေးရန်\n"
+        "/ideas – copyright အန္တရာယ်နည်းတဲ့ ရုပ်ရှင် အကြံပြုရန် (/ideas horror)\n"
         "/bank – style bank (ဘာသာစကားအလိုက် နမူနာ + ထည့်ရန်)\n"
         "/ytlogin – ကိုယ့် YouTube channel ကို ဖုန်းကနေ ချိတ်ရန်\n"
         "/status – အကျဉ်းချုပ်")
@@ -665,6 +666,65 @@ PENDING_TITLE = {}            # chat -> dirid waiting for the admin's own typed 
 PENDING_SCRIPT = {}           # chat -> dirid waiting for the admin's corrected script (.txt or text)
 PENDING_YTCODE = set()        # chats that were sent a Google consent link and owe us the code
 YT_POLLS = {}                 # chat -> message id of the device-login screen being waited on
+IDEAS = {}                    # chat -> the candidates its last /ideas offered
+
+def do_ideas(chat, q):
+    mid = send(chat, f"🔎 '{q}' အတွက် ရှာနေပါတယ်…")
+    try:
+        r = subprocess.run([PY, os.path.join(HERE, "scout.py"), "--q", q, "--n", "5"],
+                           capture_output=True, text=True, env=yt_env(chat), timeout=240)
+        rows = json.loads((r.stdout.strip().splitlines() or ["[]"])[-1])
+    except Exception as e:
+        edit(chat, mid, f"❌ ရှာမရပါ: {e}")
+        return
+    if not rows:
+        edit(chat, mid, "ဘာမှ မတွေ့ပါ — တခြား စကားလုံးနဲ့ စမ်းကြည့်ပါ (ဥပမာ /ideas noir)")
+        return
+    IDEAS[chat] = rows
+    edit(chat, mid, f"💡 '{q}' — {len(rows)} ခု\n\n"
+                    "🟢 Public domain — လုံခြုံတယ်\n"
+                    "🟡 တင်သူက CC မှတ်ထားတာ — channel က တကယ့် studio ဟုတ်မဟုတ် ကြည့်ပါ")
+    for i, c in enumerate(rows):
+        h, m = divmod(c["secs"] // 60, 60)
+        length = f"{h}h{m:02d}m" if c["secs"] else "?"
+        api("sendPhoto", chat_id=chat, photo=c["thumb"],
+            caption=f"{c['risk']} {c['title'][:90]}\n"
+                    f"📺 {c['channel']}  ·  {c['year']}  ·  {length}  ·  👁 {c['views']:,}\n"
+                    f"ℹ️ {c['why']}"[:1024],
+            reply_markup=kb([("🎬 နမူနာ ၃၀s", f"iprev:{i}"), ("▶️ ဒီဟာနဲ့ recap", f"iuse:{i}")],
+                            [("🔗 ဖွင့်ကြည့်", c["url"])]))
+
+def do_preview(chat, c):
+    """Thirty seconds from the middle, so they can see the picture before spending a job on it."""
+    mid = send(chat, f"🎬 နမူနာ ထုတ်နေပါတယ်… ({c['title'][:40]})")
+    start = max(60, (c["secs"] // 2) if c["secs"] else 300)
+    out = os.path.join(HERE, "recap_out", f"prev_{abs(hash(c['url'])) % 10**8}.mp4")
+    try:
+        r = subprocess.run([os.path.join(HERE, ".venv", "bin", "yt-dlp"), "--no-warnings", "--no-playlist",
+                            "--js-runtimes", "node",
+                            "-f", "bv*[height<=480][ext=mp4]+ba[ext=m4a]/b[height<=480]/b",
+                            "--download-sections", f"*{start}-{start + 30}", "--force-keyframes-at-cuts",
+                            "--merge-output-format", "mp4", "-o", out, c["url"]],
+                           capture_output=True, text=True, timeout=300)
+        if r.returncode != 0 or not os.path.exists(out):
+            edit(chat, mid, "❌ နမူနာ မရပါ: " + (r.stderr or "")[-250:])
+            return
+        # archive.org hands back mpeg4-in-avi under an .mp4 name, which Telegram will not play
+        fixed = out.replace(".mp4", "_t.mp4")
+        if subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", out, "-c:v", "libx264", "-preset",
+                           "veryfast", "-crf", "26", "-c:a", "aac", "-movflags", "+faststart",
+                           "-vf", r"scale=-2:min(480\,ih)", fixed], capture_output=True).returncode == 0:
+            os.replace(fixed, out)
+        api("deleteMessage", chat_id=chat, message_id=mid)
+        send_file("sendVideo", "video", chat, out, f"🎬 {c['title'][:150]}",
+                  kb([("▶️ ဒီဟာနဲ့ recap လုပ်", f"iuse:{IDEAS.get(chat, []).index(c)}")]
+                     if c in IDEAS.get(chat, []) else [("🔗 ဖွင့်ကြည့်", c["url"])]))
+    except subprocess.TimeoutExpired:
+        edit(chat, mid, "❌ နမူနာ ထုတ်ရတာ ကြာလွန်းလို့ ရပ်လိုက်ပါတယ်")
+    finally:
+        for f in (out, out.replace(".mp4", "_t.mp4")):
+            if os.path.exists(f):
+                os.remove(f)
 PENDING_BANK = set()          # chats adding a style-bank channel, waiting for "lang | name | url"
 
 def yt_token(chat, own=False):
@@ -1165,6 +1225,19 @@ def on_callback(cq):
         else:
             send(chat, "/ytlogin ကို ပြန်ရိုက်ပေးပါ")
         return
+    elif act in ("iprev", "iuse") and len(parts) == 2 and parts[1].isdigit():
+        rows = IDEAS.get(chat) or []
+        i = int(parts[1])
+        if i >= len(rows):
+            send(chat, "ℹ️ ဒီစာရင်းက အဟောင်းဖြစ်သွားပါပြီ — /ideas ပြန်ရိုက်ပါ")
+            return
+        c = rows[i]
+        if act == "iprev":
+            threading.Thread(target=do_preview, args=(chat, c), daemon=True).start()
+        else:
+            subprocess.run([PY, os.path.join(HERE, "scout.py"), "--seen", c["url"]], capture_output=True)
+            ask_lang(chat, c["url"])
+        return
     elif act == "ytcancel":
         stop_ytpoll(chat)
         edit(chat, mid, "✖️ YouTube ချိတ်တာ ရပ်လိုက်ပါပြီ", kb([("🔁 ပြန်စမ်း", "ytlogin")]))
@@ -1489,6 +1562,9 @@ def handle(msg):
             send(chat, f"🚫 {arg} ကို ပိတ်လိုက်ပြီ")
         t, k = users_screen()
         send(chat, t, k)
+    elif cmd == "/ideas":
+        q = text.split(" ", 1)[1].strip() if " " in text else "full movie"
+        threading.Thread(target=do_ideas, args=(chat, q), daemon=True).start()
     elif cmd == "/bank":
         send(chat, bank_screen(), bank_kb())
     elif cmd == "/ytlogin":
@@ -1534,7 +1610,7 @@ def handle(msg):
 COMMANDS = [("publish", "YouTube/TikTok တင်"), ("aithumb", "AI Thumbnail ထုတ်"),
             ("menu", "ဆက်တင် ပြောင်း"), ("queue", "Queue ကြည့်/ဖျက်"),
             ("cancel", "Job ရပ်"), ("quota", "Quota အခြေအနေ"),
-            ("bank", "Style bank အခြေအနေ"), ("users", "သုံးခွင့်ရှိသူများ"), ("ytlogin", "YouTube channel ချိတ်"),
+            ("ideas", "Copyright လွတ်တဲ့ ရုပ်ရှင် ရှာ"), ("bank", "Style bank အခြေအနေ"), ("users", "သုံးခွင့်ရှိသူများ"), ("ytlogin", "YouTube channel ချိတ်"),
             ("status", "အကျဉ်းချုပ်"), ("help", "အကူအညီ")]
 
 def main():
