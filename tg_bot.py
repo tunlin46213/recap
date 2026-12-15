@@ -839,19 +839,28 @@ def do_ytdevice(chat):
     j = json.loads(r.stdout.strip().splitlines()[-1])
     link = j.get("verification_url_complete") or j.get("verification_url")
     code, mins = j.get("user_code", ""), max(1, j.get("expires_in", 1800) // 60)
-    head = ("🔑 YouTube ချိတ်ရန် (channel အဓိက)" if chat in ADMINS else
-            "🔑 သင့်ကိုယ်ပိုင် YouTube channel ချိတ်ရန်")
-    # <code> makes Telegram copy it on tap, which beats reading eleven characters off a screen
-    mid = send(chat, f"{head}\n\n1️⃣ အောက်က ခလုတ်နဲ့ စာမျက်နှာ ဖွင့်ပါ\n"
-                     f"2️⃣ ဒီ code ကို ထည့်ပါ — <b>နှိပ်လိုက်ရင် copy ဖြစ်သွားမယ်</b>\n\n"
+    head = ("🔗 <b>Channel အဓိက ကို bot နဲ့ ချိတ်ဆက်ခြင်း</b>" if chat in ADMINS else
+            "🔗 <b>သင့် YouTube channel ကို bot နဲ့ ချိတ်ဆက်ခြင်း</b>")
+    # Google's own wording cannot be changed - it is deliberately unspoofable - so set the
+    # expectation here instead, where the words are ours, before they ever see that screen.
+    mid = send(chat, f"{head}\n"
+                     "ချိတ်ပြီးရင် သင့် recap တွေကို bot က သင့် channel ပေါ် တိုက်ရိုက် တင်ပေးပါမယ်။\n\n"
+                     "1️⃣ အောက်က ခလုတ်နဲ့ စာမျက်နှာ ဖွင့်ပါ\n"
+                     "2️⃣ ဒီ code ကို ထည့်ပါ — <b>နှိပ်လိုက်ရင် copy ဖြစ်သွားမယ်</b>\n\n"
                      f"<code>{html.escape(code)}</code>\n\n"
-                     f"3️⃣ သင့် channel account နဲ့ ခွင့်ပြုပါ\n\n"
-                     + ("" if chat in ADMINS else
-                        "🔒 တောင်းတာက <b>video တင်ခွင့်</b> ပဲပါ — account တစ်ခုလုံး မဟုတ်ပါဘူး။\n")
-                     + f"ℹ️ \"Google hasn't verified this app\" ပြရင် <b>Advanced → Go to…</b> "
-                     f"နှိပ်ပါ — ဒါက channel ပိုင်ရှင်ရဲ့ ကိုယ်ပိုင် app ပါ။\n"
-                     f"⏳ ဒီ code က {mins} မိနစ် သက်တမ်းရှိပါတယ်။ ပြီးတာနဲ့ ဒီစာကို အလိုလို ပြောင်းပါမယ်။",
-               kb([("🌐 google.com/device ဖွင့်", link)], [("✖️ မလုပ်တော့ဘူး", "ytcancel")]),
+                     "3️⃣ သင့် channel ရဲ့ account ကို ရွေးပြီး ခွင့်ပြုပါ\n\n"
+                     "━━━━━━━━━━━━━━\n"
+                     "📱 <b>Google ရဲ့ စာမျက်နှာမှာ ဘာမြင်ရမလဲ</b>\n"
+                     + (f"“… wants access to your Google Account”\n"
+                        f"“▸ Manage your YouTube videos”\n\n"
+                        "ဒါက Google ရေးထားတဲ့ စာသားပါ — ပြင်လို့ မရပါဘူး။ အဓိပ္ပါယ်က "
+                        "<b>bot ကို video တင်ခွင့် ပေးတာ</b>ပါ။ သင့် password, email, "
+                        "တခြား Google ဝန်ဆောင်မှုတွေ ဘာမှ မပါပါဘူး။\n"
+                        if chat not in ADMINS else
+                        "“… wants access to your Google Account”\n\n")
+                     + "❗ “Google hasn’t verified this app” ပြရင် <b>Advanced → Go to…</b> နှိပ်ပါ။\n"
+                     + f"⏳ Code သက်တမ်း {mins} မိနစ်။ ပြီးတာနဲ့ ဒီစာ အလိုလို ပြောင်းသွားပါမယ်။",
+               kb([("🌐 စာမျက်နှာ ဖွင့်", link)], [("✖️ မလုပ်တော့ဘူး", "ytcancel")]),
                parse_mode="HTML")
     proc = subprocess.Popen([PY, os.path.join(HERE, "publish.py"), "device", "poll", j["device_code"],
                              "--expires", str(j.get("expires_in", 1800))],
