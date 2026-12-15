@@ -388,8 +388,11 @@ def deliver(chat, outdir, dirid, o, mins):
     caption = f"🎬 {title}" if title else "🎬 Burmese recap"
     # The render checks itself for the ways picture and sound have come apart before; if it found
     # something, say so here rather than leaving it in a log nobody opens.
-    off = [l.split("WARNING: ", 1)[1] for l in log_lines(dirid) if "sync check" in l or
-           (l.strip().startswith("WARNING:") and "apart" in l)]
+    # Only lines that carry a WARNING, or splitting on it leaves nothing to take - which is every
+    # ordinary job, because a sync check that passes still logs a "sync check:" line.
+    off = [l.split("WARNING:", 1)[1].strip() for l in log_lines(dirid)
+           if "WARNING:" in l and any(w in l for w in ("sync", "apart", "shorter than", "longer than",
+                                                       "frames are", "no video or no audio"))]
     if off:
         caption += "\n⚠️ " + off[-1][:150]
     vpath = os.path.join(outdir, "voice.txt")
