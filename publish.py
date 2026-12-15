@@ -19,7 +19,10 @@ import urllib.parse, webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-YT_CLIENT, YT_TOKEN = (os.path.join(HERE, f) for f in (".youtube_client.json", ".youtube_token.json"))
+YT_CLIENT = os.path.join(HERE, ".youtube_client.json")
+# One channel per Telegram user: the bot points RECAP_YT_TOKEN at that person's own refresh token,
+# and whoever has not connected a channel of their own falls back to the shared one.
+YT_TOKEN = os.environ.get("RECAP_YT_TOKEN") or os.path.join(HERE, ".youtube_token.json")
 TT_CLIENT, TT_TOKEN = (os.path.join(HERE, f) for f in (".tiktok_client.json", ".tiktok_token.json"))
 TT_PORT = 8765                                  # register http://localhost:8765/callback as the TikTok redirect URI
 PLATFORMS = {"youtube": "YouTube", "tiktok": "TikTok"}

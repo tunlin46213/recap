@@ -6,6 +6,7 @@
 .elevenlabs_key
 .youtube_client.json
 .youtube_token.json
+.youtube_token.*.json
 .tiktok_client.json
 .tiktok_token.json
 

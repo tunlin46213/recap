@@ -105,7 +105,7 @@ HELP = ("🎬 Recap bot\n\n"
         "/publish – နောက်ဆုံး recap ကို YouTube/TikTok တင်ရန် (description အလိုအလျောက်)\n"
         "/aithumb – နောက်ဆုံး recap အတွက် AI thumbnail + title ရွေးရန်\n"
         "/bank – style bank (ဘာသာစကားအလိုက် နမူနာ + ထည့်ရန်)\n"
-        "/ytlogin – YouTube ကို ဖုန်းကနေ ပြန်ချိတ်ရန်\n"
+        "/ytlogin – ကိုယ့် YouTube channel ကို ဖုန်းကနေ ချိတ်ရန်\n"
         "/status – အကျဉ်းချုပ်")
 
 def log(*a): print(time.strftime("%H:%M:%S"), *a, flush=True)
@@ -444,6 +444,7 @@ def users_screen():
     lines = ["👥 သုံးခွင့်ရှိသူများ\n"]
     lines += [f"👑 {i} — admin" for i in sorted(ADMINS)]
     lines += [f"{icon[v['role']]} {v['name']} — {i} ({v['role']})"
+              + ("  📺 ကိုယ်ပိုင် channel" if has_own_channel(i) else "")
               for i, v in sorted(g.items(), key=lambda kv: str(kv[1]['name']))]
     if not g:
         lines.append("ဧည့်သည် မရှိသေးပါ")
@@ -664,11 +665,32 @@ PENDING_SCRIPT = {}           # chat -> dirid waiting for the admin's corrected 
 PENDING_YTCODE = set()        # chats that were sent a Google consent link and owe us the code
 PENDING_BANK = set()          # chats adding a style-bank channel, waiting for "lang | name | url"
 
+def yt_token(chat, own=False):
+    """Which refresh token this person publishes with.
+
+    The admin signs the channel account in and that token is what everyone falls back to. A
+    publisher who signs in gets a file of their own, and from then on their uploads land on
+    their channel instead.
+    """
+    mine = os.path.join(HERE, f".youtube_token.{chat}.json")
+    shared = os.path.join(HERE, ".youtube_token.json")
+    if own:
+        return shared if chat in ADMINS else mine
+    return mine if os.path.exists(mine) else shared
+
+def yt_env(chat):
+    return {**os.environ, "RECAP_YT_TOKEN": yt_token(chat)}
+
+def has_own_channel(chat):
+    return os.path.exists(os.path.join(HERE, f".youtube_token.{chat}.json"))
+
 def do_ytcode(chat, pasted):
     r = subprocess.run([PY, os.path.join(HERE, "publish.py"), "authcode", "youtube", pasted],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True,
+                       env={**os.environ, "RECAP_YT_TOKEN": yt_token(chat, own=True)})
     if r.returncode == 0:
-        send(chat, "✅ YouTube ချိတ်ဆက်ပြီးပါပြီ — အခု 🌐 Public ပြောင်းတာပါ လုပ်လို့ရပါပြီ")
+        send(chat, "✅ YouTube ချိတ်ဆက်ပြီးပါပြီ — အခု 🌐 Public ပြောင်းတာပါ လုပ်လို့ရပါပြီ"
+                   + ("" if chat in ADMINS else "\n\n📺 သင့် recap တွေ အခုကစပြီး သင့်ကိုယ်ပိုင် channel ပေါ် တက်ပါမယ်။"))
     else:
         PENDING_YTCODE.add(chat)
         send(chat, "❌ မရပါ: " + (r.stderr or r.stdout)[-300:]
@@ -857,7 +879,8 @@ def risk_text(d):
 def do_copyright_check(chat, dirid):
     d = job_dir(dirid)
     mid = send(chat, "🔍 YouTube ကို မေးနေသည်…")
-    r = subprocess.run([PY, os.path.join(HERE, "publish.py"), "check", d], capture_output=True, text=True)
+    r = subprocess.run([PY, os.path.join(HERE, "publish.py"), "check", d], capture_output=True, text=True,
+                       env=yt_env(chat))
     if r.returncode != 0:
         edit(chat, mid, "❌ " + (r.stderr.strip().splitlines() or ["စစ်မရပါ"])[-1][:500])
         return
@@ -870,7 +893,8 @@ def do_copyright_check(chat, dirid):
 
 def do_make_public(chat, dirid):
     mid = send(chat, "🌐 Public ပြောင်းနေသည်…")
-    r = subprocess.run([PY, os.path.join(HERE, "publish.py"), "public", job_dir(dirid)], capture_output=True, text=True)
+    r = subprocess.run([PY, os.path.join(HERE, "publish.py"), "public", job_dir(dirid)], capture_output=True, text=True,
+                       env=yt_env(chat))
     if r.returncode != 0:
         edit(chat, mid, "❌ " + (r.stderr.strip().splitlines() or ["မပြောင်းရပါ"])[-1][:500])
     else:
@@ -1001,7 +1025,8 @@ def do_publish(chat, dirid, picked):
             name = publish.PLATFORMS[plat]
             mid = send(chat, f"📤 {name} ကို တင်နေသည်… 0%")
             p = subprocess.Popen([PY, "-u", os.path.join(HERE, "publish.py"), "upload", plat, d, "--privacy", s["pub_priv"]],
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                 env=yt_env(chat))
             err, last, notes, url, priv = [], -10, [], "", ""
             threading.Thread(target=lambda: err.extend(p.stderr), daemon=True).start()
             for line in p.stdout:
@@ -1398,8 +1423,8 @@ def handle(msg):
     elif cmd == "/bank":
         send(chat, bank_screen(), bank_kb())
     elif cmd == "/ytlogin":
-        if chat not in ADMINS:
-            send(chat, "⛔ ဒီ command က admin အတွက်ပါ")
+        if not can_publish(chat):
+            send(chat, "⛔ ဒါက publisher နဲ့ admin အတွက်ပါ")
             return
         r = subprocess.run([PY, os.path.join(HERE, "publish.py"), "authurl", "youtube"],
                            capture_output=True, text=True)
@@ -1407,8 +1432,10 @@ def handle(msg):
             send(chat, "❌ " + (r.stderr or r.stdout)[-300:])
             return
         PENDING_YTCODE.add(chat)
-        send(chat, "🔑 YouTube ပြန်ချိတ်ရန်\n\n"
-                   "၁။ အောက်က link ကို ဖွင့်ပြီး သင့် channel account နဲ့ ခွင့်ပြုပါ\n"
+        send(chat, ("🔑 YouTube ပြန်ချိတ်ရန် (channel အဓိက)\n\n" if chat in ADMINS else
+                    "🔑 သင့်ကိုယ်ပိုင် YouTube channel ချိတ်ရန်\n"
+                    "ချိတ်ပြီးရင် သင့် recap တွေ သင့် channel ပေါ်ပဲ တက်ပါမယ်။\n\n")
+                   + "၁။ အောက်က link ကို ဖွင့်ပြီး သင့် channel account နဲ့ ခွင့်ပြုပါ\n"
                    "၂။ ပြီးရင် browser က \"site can't be reached\" ပြပါမယ် — **မှန်ပါတယ်**\n"
                    "၃။ address bar ထဲက လိပ်စာတစ်ခုလုံး (127.0.0.1 နဲ့စတာ) ကို copy ပြီး ဒီကို ပို့ပါ\n\n"
                    + r.stdout.strip())
@@ -1435,7 +1462,7 @@ def handle(msg):
 COMMANDS = [("publish", "YouTube/TikTok တင်"), ("aithumb", "AI Thumbnail ထုတ်"),
             ("menu", "ဆက်တင် ပြောင်း"), ("queue", "Queue ကြည့်/ဖျက်"),
             ("cancel", "Job ရပ်"), ("quota", "Quota အခြေအနေ"),
-            ("bank", "Style bank အခြေအနေ"), ("users", "သုံးခွင့်ရှိသူများ"), ("ytlogin", "YouTube ပြန်ချိတ်"),
+            ("bank", "Style bank အခြေအနေ"), ("users", "သုံးခွင့်ရှိသူများ"), ("ytlogin", "YouTube channel ချိတ်"),
             ("status", "အကျဉ်းချုပ်"), ("help", "အကူအညီ")]
 
 def main():
