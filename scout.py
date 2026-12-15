@@ -12,7 +12,7 @@ marked Creative Commons was marked that way by whoever uploaded it, and a pirate
 the mark just as easily as a studio's own - the channel is the thing to look at, which is why it is
 printed next to every result.
 """
-import argparse, json, os, re, subprocess, sys, urllib.parse, urllib.request
+import argparse, json, os, re, sys, urllib.parse, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)

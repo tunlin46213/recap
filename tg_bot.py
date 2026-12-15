@@ -1216,9 +1216,9 @@ def sched_screen(chat, dirid):
             + "\n(YouTube က ပရိသတ် online ရှိတဲ့ အချိန်ကို API ကနေ မပေးပါ — ဒါက တင်တဲ့အချိန် တိုင်းတာပါ။)")
     rows = []
     for h in hours[:4]:
-        ep, t = next_slot(h, utc)
+        _, t = next_slot(h, utc)
         rows.append([(f"🕐 {h:02d}:00 — {t.strftime('%a %d %b')} ({dict(OUT_LANGS).get(lang, lang)} အချိန်)",
-                      f"pubat:{dirid}:{ep}")])
+                      f"pubat:{dirid}:{h}")])
     rows.append([("↩️ ချက်ချင်း တင်မယ်", f"pub:{dirid}")])
     return head, kb(*rows)
 
@@ -1247,7 +1247,12 @@ def pub_screen(chat, dirid):
             [("✏️ Description ပြင်", f"pubd:{dirid}"), ("🆕 Description အသစ်", f"pubn:{dirid}")],
             [up("▶️", "YouTube", "youtube")], [up("🎵", "TikTok", "tiktok")],
             [("🚀 နှစ်ခုလုံး တင်", f"pubgo:{dirid}")]]
-    rows.append([("⏰ အချိန်ချိန်း တင်", f"pubsched:{dirid}")])
+    sched = (s.get("pub_at") or {})
+    if sched.get("dirid") == dirid:
+        lines.insert(2, f"⏰ ချိန်းထားတာ: {sched['iso']} (UTC) — YouTube ကို တင်လိုက်ရင် သက်ရောက်မယ်")
+        rows.append([("⏰ အချိန် ပြောင်း", f"pubsched:{dirid}"), ("✖️ ချိန်းတာ ဖျက်", f"pubnoat:{dirid}")])
+    else:
+        rows.append([("⏰ အချိန်ချိန်း တင်", f"pubsched:{dirid}")])
     if done.get("youtube"):
         rows.append([("🔍 Copyright စစ် (YouTube)", f"pubchk:{dirid}"), ("🌐 Public ပြောင်း", f"pubpub:{dirid}")])
     if setup:
@@ -1272,8 +1277,10 @@ def do_publish(chat, dirid, picked):
         for plat in plats:
             name = publish.PLATFORMS[plat]
             mid = send(chat, f"📤 {name} ကို တင်နေသည်… 0%")
-            at = s.pop("pub_at", "") if plat == "youtube" else ""
+            sched = s.get("pub_at") or {}
+            at = sched.get("iso", "") if plat == "youtube" and sched.get("dirid") == dirid else ""
             if at:
+                s.pop("pub_at", None)
                 save_settings()
             p = subprocess.Popen([PY, "-u", os.path.join(HERE, "publish.py"), "upload", plat, d,
                                   "--privacy", s["pub_priv"]] + (["--publish-at", at] if at else []),
@@ -1510,19 +1517,22 @@ def on_callback(cq):
         t, k = sched_screen(chat, parts[1])
         edit(chat, mid, t, k)
     elif act == "pubat" and len(parts) == 3 and job_dir(parts[1]) and parts[2].isdigit():
-        import datetime
-        lang = publish._read(job_dir(parts[1]), "lang.txt").strip() or "my"
-        utc = best_slots(lang)[3]
-        local = datetime.datetime.fromtimestamp(int(parts[2]),
-                                                datetime.timezone(datetime.timedelta(hours=utc)))
-        s["pub_at"] = iso_utc(parts[2])
+        dirid, hour = parts[1], int(parts[2]) % 24
+        lang = publish._read(job_dir(dirid), "lang.txt").strip() or "my"
+        ep, local = next_slot(hour, best_slots(lang)[3])       # the NEXT one, worked out now
+        # a schedule belongs to the job it was picked for, or publishing another job later
+        # would quietly inherit it
+        s["pub_at"] = {"dirid": dirid, "iso": iso_utc(ep)}
         save_settings()
+        first = not (publish._json(os.path.join(job_dir(dirid), "published.json")) or {}).get("youtube")
         edit(chat, mid, f"⏰ {local.strftime('%a %d %b %H:%M')} (ပရိသတ်အချိန်) မှာ public ဖြစ်အောင် "
-                        f"ချိန်းထားပါပြီ။\nအခု YouTube ကို တင်လိုက်ပါ — အဲဒီအချိန်ရောက်မှ အလိုလို ပေါ်လာပါမယ်။",
-             kb([("▶️ YouTube ကို တင်", f"pub1:{parts[1]}:youtube")],
-                [("✖️ ချိန်းတာ ဖျက်", f"pubnoat:{parts[1]}")]))
+                        f"ချိန်းထားပါပြီ။\nအခု YouTube ကို တင်လိုက်ပါ — အချိန်ရောက်မှ အလိုလို ပေါ်လာပါမယ်။"
+                        + ("\n\n⚠️ ဒီ video ကို ပထမဆုံး တင်တာမို့ public ဖြစ်မယ့်အချိန် မတိုင်ခင် "
+                           "🔍 Copyright စစ် နှိပ်ပြီး စစ်ပါ။" if first else ""),
+             kb([("▶️ YouTube ကို တင်", f"pub1:{dirid}:youtube")],
+                [("✖️ ချိန်းတာ ဖျက်", f"pubnoat:{dirid}")]))
     elif act == "pubnoat" and len(parts) == 2 and job_dir(parts[1]):
-        s["pub_at"] = ""
+        s.pop("pub_at", None)
         save_settings()
         t, k = pub_screen(chat, parts[1])
         edit(chat, mid, t, k)
@@ -1609,14 +1619,17 @@ def handle(msg):
     chat = msg["chat"]["id"]
     text = (msg.get("text") or msg.get("caption") or "").strip()
     if not may_use(chat):
-        log(f"blocked chat {chat}: {text[:60]!r}")
+        who = msg.get("from") or {}
+        name = " ".join(x for x in (who.get("first_name"), who.get("last_name")) if x) \
+            or who.get("username") or str(chat)
+        log(f"blocked chat {chat} ({name}): {text[:60]!r}")
         send(chat, f"⛔ ဒီ bot ကို သုံးခွင့်မရှိပါ။ (chat id: {chat})")
         PENDING_NAME[chat] = name
         for a_id in sorted(ADMINS):      # tell the owner, with a button to let them in
             send(a_id, f"🔔 bot ကို သုံးဖို့ တောင်းဆိုမှု\n\n👤 {name}"
                        + (f"\n🔗 @{who['username']}" if who.get("username") else "")
                        + f"\n🆔 {chat}",
-                 kb([(f"✅ ခွင့်ပြု", f"allow:{chat}"), ("❌ လျစ်လျူရှု", "cancelmsg")]))
+                 kb([("✅ ခွင့်ပြု", f"allow:{chat}"), ("❌ လျစ်လျူရှု", "cancelmsg")]))
         return
     cmd = text.split()[0].split("@")[0].lower() if text.startswith("/") else ""
     s = get_s(chat)

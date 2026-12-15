@@ -75,10 +75,10 @@ def google_trends(geo):
             for it in items]
 
 
-def report(lang, top=6):
+def report(lang, top=6, searches=True):
     mk = MARKETS.get(lang) or MARKETS["en"]
     out = {"lang": lang, "geo": mk["geo"], "market": mk["name"], "utc": mk["utc"],
-           "watching": [], "searching": google_trends(mk["geo"]),
+           "watching": [], "searching": google_trends(mk["geo"]) if searches else [],
            "hours": [], "weekdays": [], "sampled": 0, "measured": False}
     if mk["chart"]:
         try:
@@ -102,7 +102,7 @@ def report(lang, top=6):
 
 def best_hours(lang, k=4):
     """The k local hours to aim for, and whether that came from data or from a default."""
-    r = report(lang, top=0)
+    r = report(lang, top=0, searches=False)
     return [h["hour"] for h in r["hours"][:k]], r["measured"], r["sampled"], r["utc"]
 
 

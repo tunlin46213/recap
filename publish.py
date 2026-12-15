@@ -14,7 +14,7 @@ Setup files (never committed anywhere, chmod 600):
   .youtube_client.json   OAuth client JSON of type "Desktop app" (Google Cloud console -> YouTube Data API v3)
   .tiktok_client.json    {"client_key": "...", "client_secret": "..."} from developers.tiktok.com (Content Posting API)
 """
-import argparse, base64, hashlib, json, os, re, secrets, subprocess, sys, threading, time
+import argparse, hashlib, json, os, re, secrets, subprocess, sys, time
 import urllib.parse, webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -207,7 +207,6 @@ def _yt_exchange(code, redirect):
     _save_token(YT_TOKEN, {"refresh_token": j["refresh_token"], "client": "desktop"})
 
 def auth_youtube():
-    c = _yt_client()
     srv, got = _wait_redirect(0)
     redirect = f"http://127.0.0.1:{srv.server_address[1]}"
     url = _yt_url(redirect)
