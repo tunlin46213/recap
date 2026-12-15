@@ -1285,13 +1285,47 @@ def pub_screen(chat, dirid):
     if sched.get("dirid") == dirid:
         lines.insert(2, f"⏰ ချိန်းထားတာ: {sched['iso']} (UTC) — YouTube ကို တင်လိုက်ရင် သက်ရောက်မယ်")
         rows.append([("⏰ အချိန် ပြောင်း", f"pubsched:{dirid}"), ("✖️ ချိန်းတာ ဖျက်", f"pubnoat:{dirid}")])
+        rows.append([("📤 ကိုယ်တိုင် တင်မယ်", f"selfpub:{dirid}")])
     else:
-        rows.append([("⏰ အချိန်ချိန်း တင်", f"pubsched:{dirid}")])
+        rows.append([("⏰ အချိန်ချိန်း တင်", f"pubsched:{dirid}"),
+                 ("📤 ကိုယ်တိုင် တင်မယ်", f"selfpub:{dirid}")])
     if done.get("youtube"):
         rows.append([("🔍 Copyright စစ် (YouTube)", f"pubchk:{dirid}"), ("🌐 Public ပြောင်း", f"pubpub:{dirid}")])
     if setup:
         rows.insert(1, setup)
     return "\n".join(lines), kb(*rows)
+
+def do_selfpub(chat, dirid):
+    """Hand over everything needed to upload by hand, with no Google sign-in anywhere.
+
+    Some people will not put their YouTube password into a consent screen they have never seen,
+    and they are not wrong to hesitate. They already trust the YouTube app on their phone, so give
+    them the file and the text and let them use it.
+    """
+    d = job_dir(dirid)
+    if not d:
+        send(chat, "ℹ️ ဒီ job မရှိတော့ပါ")
+        return
+    info = publish._json(os.path.join(d, "publish.json")) or publish.describe(d)
+    vid = os.path.join(d, "recap_hd.mp4")
+    vid = vid if os.path.exists(vid) else publish.video_file(d)
+    send(chat, "📤 <b>ကိုယ်တိုင် တင်နည်း</b> — Google ကို ဘာမှ ချိတ်စရာ မလိုပါ\n\n"
+               "၁။ အောက်က video နဲ့ thumbnail ကို ဖုန်းထဲ သိမ်းပါ\n"
+               "၂။ YouTube app → ➕ → <b>Upload a video</b>\n"
+               "၃။ ခေါင်းစဉ်/စာသားကို အောက်ကဟာ နှိပ်ပြီး ကူးထည့်ပါ\n"
+               "၄။ Thumbnail ကို ရွေးပြီး တင်လိုက်ပါ", parse_mode="HTML")
+    if vid and os.path.exists(vid):
+        # as a document, so Telegram does not re-encode it on the way out
+        send_file("sendDocument", "document", chat, vid, "🎬 video (မူရင်း အရည်အသွေး)")
+    th = publish.thumb_file(d)
+    if th:
+        send_file("sendDocument", "document", chat, th, "🖼 thumbnail (YouTube မှာ ရွေးထည့်ရန်)")
+    send(chat, "📌 <b>ခေါင်းစဉ်</b> — နှိပ်ရင် copy ဖြစ်မယ်\n\n"
+               f"<code>{html.escape(info.get('title', ''))}</code>", parse_mode="HTML")
+    desc = info.get("description", "")
+    for i in range(0, len(desc), 3500):
+        send(chat, ("📝 <b>စာသား</b> — နှိပ်ရင် copy ဖြစ်မယ်\n\n" if i == 0 else "")
+             + f"<code>{html.escape(desc[i:i + 3500])}</code>", parse_mode="HTML")
 
 def do_publish(chat, dirid, picked):
     d, s = job_dir(dirid), get_s(chat)
@@ -1544,6 +1578,8 @@ def on_callback(cq):
             t, k = pub_screen(chat, dirid)
             retire_pub_screen(chat, keep=send(chat, t, k))
         threading.Thread(target=_open, daemon=True).start()
+    elif act == "selfpub" and len(parts) == 2 and job_dir(parts[1]):
+        threading.Thread(target=do_selfpub, args=(chat, parts[1]), daemon=True).start()
     elif act == "pubsched" and len(parts) == 2 and job_dir(parts[1]):
         t, k = sched_screen(chat, parts[1])
         edit(chat, mid, t, k)
