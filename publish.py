@@ -244,7 +244,7 @@ def device_start():
         fail(f"device code refused: {r.text[:300]}")
     say(json.dumps(r.json()))
 
-def device_poll(device_code, interval=5, expires=600):
+def device_poll(device_code, interval=5, expires=1800):
     """Wait for the person to approve, then store the refresh token. Blocks until they do."""
     import requests
     c = _yt_client("tv")
@@ -278,6 +278,17 @@ def _yt_access():
     if r.status_code != 200:
         fail(f"YouTube token refresh failed: {r.text[:300]} (run publish.py auth youtube again)")
     return r.json()["access_token"]
+
+def whoami():
+    """The channel the stored token posts to, so a confirmation can name it."""
+    import requests
+    r = requests.get("https://www.googleapis.com/youtube/v3/channels",
+                     headers={"Authorization": f"Bearer {_yt_access()}"},
+                     params={"part": "snippet", "mine": "true"}, timeout=30)
+    items = (r.json() or {}).get("items") or []
+    if not items:
+        fail(f"no channel on this account: {r.text[:200]}")
+    say(items[0]["snippet"]["title"])
 
 def _clean(s, n):
     return re.sub(r"[<>]", "", s).strip()[:n]
@@ -573,11 +584,12 @@ def record(d, platform, res):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["describe", "auth", "authurl", "authcode", "device",
-                                    "upload", "status", "risk", "check", "public"])
+                                    "upload", "status", "risk", "check", "public", "whoami"])
     ap.add_argument("a", nargs="?")
     ap.add_argument("b", nargs="?")
     ap.add_argument("--privacy", choices=["private", "unlisted", "public"], default="private")
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--expires", type=int, default=1800, help="device poll: seconds the code stays valid")
     args = ap.parse_args()
     if args.cmd == "status":
         for p in PLATFORMS:
@@ -604,8 +616,11 @@ def main():
         {"youtube": auth_youtube, "tiktok": auth_tiktok}.get(args.a, lambda: fail("youtube or tiktok"))()
     elif args.cmd == "authurl":
         auth_url_youtube() if args.a == "youtube" else fail("authurl youtube")
+    elif args.cmd == "whoami":
+        whoami()
     elif args.cmd == "device":
-        device_start() if args.a == "start" else device_poll(args.b or fail("device poll <code>"))
+        device_start() if args.a == "start" else device_poll(args.b or fail("device poll <code>"),
+                                                            expires=args.expires)
     elif args.cmd == "authcode":
         auth_paste_youtube(args.b or "") if args.a == "youtube" else fail("authcode youtube <code>")
     else:

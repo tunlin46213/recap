@@ -15,7 +15,7 @@ Everything is managed from the chat with buttons:
 Each running job shows a progress bar with a cancel button; each finished video has buttons to
 re-voice it, get another thumbnail or download the HD file.
 """
-import os, sys, json, re, time, threading, queue, subprocess, signal, uuid
+import os, sys, json, re, time, threading, queue, subprocess, signal, uuid, html
 import urllib.request, urllib.parse, urllib.error
 import importlib.util, shutil
 import publish
@@ -165,8 +165,9 @@ def send_long(chat, text):
         send(chat, text[i:i + 4000])
 
 def kb(*rows):
-    """Inline keyboard from rows of (text, callback_data)."""
-    return {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in row] for row in rows]}
+    """Inline keyboard from rows of (text, callback_data) - or (text, "https://…") for a link."""
+    return {"inline_keyboard": [[({"text": t, "url": d} if d.startswith("http") else
+                                  {"text": t, "callback_data": d}) for t, d in row] for row in rows]}
 
 # ---------- settings ----------
 _settings_lock = threading.Lock()
@@ -663,6 +664,7 @@ AI_BUSY = threading.Lock()
 PENDING_TITLE = {}            # chat -> dirid waiting for the admin's own typed headline
 PENDING_SCRIPT = {}           # chat -> dirid waiting for the admin's corrected script (.txt or text)
 PENDING_YTCODE = set()        # chats that were sent a Google consent link and owe us the code
+YT_POLLS = {}                 # chat -> message id of the device-login screen being waited on
 PENDING_BANK = set()          # chats adding a style-bank channel, waiting for "lang | name | url"
 
 def yt_token(chat, own=False):
@@ -684,8 +686,23 @@ def yt_env(chat):
 def has_own_channel(chat):
     return os.path.exists(os.path.join(HERE, f".youtube_token.{chat}.json"))
 
+def yt_channel_name(chat):
+    r = subprocess.run([PY, os.path.join(HERE, "publish.py"), "whoami"], capture_output=True, text=True,
+                       env=yt_env(chat), timeout=60)
+    return r.stdout.strip().splitlines()[-1] if r.returncode == 0 and r.stdout.strip() else ""
+
+def stop_ytpoll(chat):
+    """Stop waiting on an earlier login, so an abandoned one cannot connect a channel later."""
+    old = YT_POLLS.pop(chat, None)
+    if old:
+        try:
+            old[1].terminate()
+        except Exception:
+            pass
+
 def do_ytdevice(chat):
     """Google's device flow: they tap a link, approve, and the bot notices - nothing to copy back."""
+    stop_ytpoll(chat)
     env = {**os.environ, "RECAP_YT_TOKEN": yt_token(chat, own=True)}
     r = subprocess.run([PY, os.path.join(HERE, "publish.py"), "device", "start"],
                        capture_output=True, text=True, env=env)
@@ -694,19 +711,35 @@ def do_ytdevice(chat):
         return
     j = json.loads(r.stdout.strip().splitlines()[-1])
     link = j.get("verification_url_complete") or j.get("verification_url")
-    mid = send(chat, ("🔑 YouTube ချိတ်ရန် (channel အဓိက)\n\n" if chat in ADMINS else
-                      "🔑 သင့်ကိုယ်ပိုင် YouTube channel ချိတ်ရန်\n\n")
-               + f"၁။ ဒီ link ကို ဖွင့်ပါ:  {link}\n"
-               + (f"၂။ code တောင်းရင် ဒါကို ထည့်ပါ:  {j['user_code']}\n" if j.get("user_code") else "")
-               + "၃။ သင့် channel account နဲ့ ခွင့်ပြုလိုက်ပါ — ပြီးတာနဲ့ ဒီမှာ အလိုလို ပြပါမယ်။")
-    r = subprocess.run([PY, os.path.join(HERE, "publish.py"), "device", "poll", j["device_code"]],
-                       capture_output=True, text=True, env=env,
-                       timeout=j.get("expires_in", 600) + 30)
-    if r.returncode == 0:
-        edit(chat, mid, "✅ YouTube ချိတ်ဆက်ပြီးပါပြီ"
-             + ("" if chat in ADMINS else "\n\n📺 သင့် recap တွေ အခုကစပြီး သင့်ကိုယ်ပိုင် channel ပေါ် တက်ပါမယ်။"))
+    code, mins = j.get("user_code", ""), max(1, j.get("expires_in", 1800) // 60)
+    head = ("🔑 YouTube ချိတ်ရန် (channel အဓိက)" if chat in ADMINS else
+            "🔑 သင့်ကိုယ်ပိုင် YouTube channel ချိတ်ရန်")
+    # <code> makes Telegram copy it on tap, which beats reading eleven characters off a screen
+    mid = send(chat, f"{head}\n\n1️⃣ အောက်က ခလုတ်နဲ့ စာမျက်နှာ ဖွင့်ပါ\n"
+                     f"2️⃣ ဒီ code ကို ထည့်ပါ — <b>နှိပ်လိုက်ရင် copy ဖြစ်သွားမယ်</b>\n\n"
+                     f"<code>{html.escape(code)}</code>\n\n"
+                     f"3️⃣ သင့် channel account နဲ့ ခွင့်ပြုပါ\n\n"
+                     f"⏳ ဒီ code က {mins} မိနစ် သက်တမ်းရှိပါတယ်။ ပြီးတာနဲ့ ဒီစာကို အလိုလို ပြောင်းပါမယ်။",
+               kb([("🌐 google.com/device ဖွင့်", link)], [("✖️ မလုပ်တော့ဘူး", "ytcancel")]),
+               parse_mode="HTML")
+    proc = subprocess.Popen([PY, os.path.join(HERE, "publish.py"), "device", "poll", j["device_code"],
+                             "--expires", str(j.get("expires_in", 1800))],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    YT_POLLS[chat] = (mid, proc)
+    try:
+        so, se = proc.communicate(timeout=j.get("expires_in", 1800) + 60)
+        out, rc = (se or so), proc.returncode
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        out, rc = "စောင့်ချိန် ကုန်သွားပါပြီ", 1
+    if YT_POLLS.pop(chat, None) is None:
+        return                       # cancelled, or a second /ytlogin took over - it owns the screen
+    if rc == 0:
+        name = yt_channel_name(chat)
+        edit(chat, mid, "✅ YouTube ချိတ်ဆက်ပြီးပါပြီ" + (f"\n📺 {name}" if name else "")
+             + ("" if chat in ADMINS else "\n\nသင့် recap တွေ အခုကစပြီး ဒီ channel ပေါ် တက်ပါမယ်။"))
     else:
-        edit(chat, mid, "❌ မရပါ: " + (r.stderr or r.stdout)[-300:], kb([("🔁 ပြန်စမ်း", "ytlogin")]))
+        edit(chat, mid, "❌ မရပါ: " + out[-300:], kb([("🔁 ပြန်စမ်း", "ytlogin")]))
 
 def do_ytcode(chat, pasted):
     r = subprocess.run([PY, os.path.join(HERE, "publish.py"), "authcode", "youtube", pasted],
@@ -1129,6 +1162,12 @@ def on_callback(cq):
             return
         if publish.have_device_flow():
             threading.Thread(target=do_ytdevice, args=(chat,), daemon=True).start()
+        else:
+            send(chat, "/ytlogin ကို ပြန်ရိုက်ပေးပါ")
+        return
+    elif act == "ytcancel":
+        stop_ytpoll(chat)
+        edit(chat, mid, "✖️ YouTube ချိတ်တာ ရပ်လိုက်ပါပြီ", kb([("🔁 ပြန်စမ်း", "ytlogin")]))
         return
     elif act == "bank":
         edit(chat, mid, bank_screen(), bank_kb())
