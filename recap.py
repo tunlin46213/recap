@@ -16,7 +16,7 @@ Stages:
                  subtitles split into short cues                 -> narration.mp3, recap.srt
   6. render      hook teaser + title card | story | outro card (brand/)
                  every sentence cut to its own scene (Whisper timestamps -> [m:ss] markers
-                 kept through the LLM steps), 0.85-1.25x speed per clip,
+                 kept through the LLM steps), 0.85-1.12x speed per clip,
                  watermark + original subtitles cropped off, 16:9 frame with a subtitle band,
                  ASS subtitles with highlighted names, original music/SFX under the voice
                  (speech removed, ducked), optional music bed (music/)
@@ -685,8 +685,11 @@ def length_guard(parts, budgets, n, workdir, tag, over_by=1.3):
     """Shorten parts that run past their scene. Called again after the edit passes, which rewrite
     sentences at up to 1.5x and can push a part back over its budget."""
     over = [k for k in range(n) if len(parts[k]) > budgets[k] * over_by and len(parts[k]) > 200]
-    if not (over and gemini_key()):
-        return
+    if over and gemini_key():
+        _shorten_parts(parts, budgets, over, workdir, tag)
+    _trim_parts(parts, budgets, n, over_by, tag)
+
+def _shorten_parts(parts, budgets, over, workdir, tag):
     sp = (f"Shorten each {LANG['name']} narration part to the target length. Keep the spoken style, the names, the clarity facts "
           "(who fights whom, results, why) and the key events; drop minor detail; keep the {m:ss} time at the start of every "
           f"sentence you keep. {LANG['end']}\n"
@@ -704,6 +707,22 @@ def length_guard(parts, budgets, n, workdir, tag, over_by=1.3):
         log(f"{tag}: {len(over)} overlong parts shortened")
     except Exception as e:
         log(f"{tag} skipped ({e})")
+def _trim_parts(parts, budgets, n, over_by, tag):
+    """The model shortens towards the target but can land well short of it, and the caller accepts
+    any reduction at all - so a part that began at 3.5x its scene is still 3x over and nothing says
+    so. Drop whole sentences off the end of whatever is still too long: a part that outruns its
+    footage is what makes the picture race the voice."""
+    for k in range(n):
+        if len(parts[k]) <= budgets[k] * over_by or len(parts[k]) <= 200:
+            continue
+        sents = [x for x in re.split(LANG["sent_re"], parts[k]) if x.strip()]
+        while len(sents) > 1 and len("".join(sents)) > budgets[k] * 1.05:
+            sents.pop()
+        cut = "".join(sents).strip()
+        if cut and len(cut) < len(parts[k]):
+            log(f"{tag}: part {k + 1} still {len(parts[k]) / max(budgets[k], 1):.1f}x its scene — "
+                f"dropped {len(parts[k]) - len(cut)} chars from the end")
+            parts[k] = cut
 
 def burmese_by_paragraph(paras, story, workdir, scale=1.0, fine=""):
     """Translate each story paragraph separately with a character budget from its scene length,
@@ -1428,6 +1447,11 @@ def sub_chunks(sentence, maxc=70):
 
 MIN_CUE_SEC = 1.2
 MAX_CPS = 24.0        # characters per second a viewer can still read off a subtitle
+# How fast a clip may be played to cover more of its scene. A feature film is always far longer
+# than its recap, so nearly every clip ends up at this cap - and at 1.25x people visibly walk and
+# talk too fast, which reads as the picture running ahead of the voice. Showing less of each
+# scene is the better trade.
+MAX_SPEED = 1.12
 HD_CRF = 20           # YouTube re-encodes anyway; 18 only tripled the upload size
 
 def srt_time(sec):
@@ -1673,7 +1697,7 @@ def find_hook(video, src, stereo, length=HOOK_SEC):
 
 def plan_segments(spans, anchors, src, offset):
     """One source clip per narration sentence. Each clip starts at the scene the sentence talks
-    about, sped 0.85-1.25x to fill the sentence; merged when consecutive and continuous."""
+    about, sped 0.85-1.12x to fill the sentence; merged when consecutive and continuous."""
     plan, cursor = [], 0.0
     for i, (t0, t1) in enumerate(spans):
         n = t1 - t0
@@ -1681,7 +1705,7 @@ def plan_segments(spans, anchors, src, offset):
         nxt = anchors[i + 1] if i + 1 < len(anchors) else src
         start = cursor if (a < cursor < a + 8) else a      # no tiny rewinds; big jumps = new scene
         avail = nxt - start
-        speed = min(1.25, max(0.85, avail / n)) if avail > 0.3 else 1.0
+        speed = min(MAX_SPEED, max(0.85, avail / n)) if avail > 0.3 else 1.0
         speed = round(speed * 20) / 20
         need = n * speed
         if start + need > src:
