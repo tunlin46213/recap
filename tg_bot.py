@@ -313,13 +313,15 @@ def run_job(job):
         cmd += ["--script", os.path.join(JOBS_DIR, job["redo"], "recap_marked.txt")]
     log(f"job start {jid} chat={chat} url={url} opts={o}")
     t0 = time.time()
-    stage, warned, chatter = {"k": 0, "name": ""}, False, []
+    stage, warned, chatter, note = {"k": 0, "name": ""}, False, [], [""]
 
     def text():
         if stage["k"]:
             head = f"⏳ [{stage['k']}/6] {STAGES.get(stage['name'], stage['name'])}…"
-            return f"{head}\n{bar(stage['k'])} {stage['k'] * 100 // 6}% · ⏱ {mmss(time.time() - t0)}\n{opts_line(o)}\n{short(url)}"
-        return f"⏳ စတင်နေပြီ… ⏱ {mmss(time.time() - t0)}\n{opts_line(o)}\n{short(url)}"
+            return (f"{head}\n{bar(stage['k'])} {stage['k'] * 100 // 6}% · ⏱ {mmss(time.time() - t0)}\n"
+                    f"{opts_line(o)}\n{short(url)}" + (f"\n\n{note[0]}" if note[0] else ""))
+        return (f"⏳ စတင်နေပြီ… ⏱ {mmss(time.time() - t0)}\n{opts_line(o)}\n{short(url)}"
+                + (f"\n\n{note[0]}" if note[0] else ""))
 
     edit(chat, mid, text(), cancel_kb(job))
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -349,10 +351,8 @@ def run_job(job):
             # arrives while there is still time to stop and pick a longer film.
             if "WARNING:" in line and not warned:
                 warned = True
-                wid = send(chat, "⚠️ " + line.split("WARNING:", 1)[1].strip()[:300],
-                           cancel_kb(job))
-                if wid:
-                    chatter.append(wid)
+                note[0] = "⚠️ " + say_my(line.split("WARNING:", 1)[1].strip())[:400]
+                edit(chat, mid, text(), cancel_kb(job))
         p.wait()
     finally:
         with hb_lock:
@@ -711,6 +711,29 @@ def quota_screen():
             + f"\n\n🔄 Reset: မြန်မာအချိန် {mm.strftime('%H:%M')} "
               f"(နောက် {secs // 3600} နာရီ {secs % 3600 // 60} မိနစ်)")
     return text, kb([("🔄 Refresh", "quota"), ("⚙️ ဆက်တင်", "menu")])
+
+# recap.py logs in English, as the rest of the code does; the chat is Burmese. Translate the
+# warnings that are written for the person rather than for whoever reads the log.
+WARN_MY = [
+    (r"a (\d+) min source makes a recap of about (\d+) min",
+     "source က {0} မိနစ်ပဲ ရှိလို့ recap က {1} မိနစ်လောက်ပဲ ထွက်ပါမယ် — watch hours "
+     "ဆည်းပူးဖို့ တိုလွန်းပါတယ်။ ရုပ်ရှင်အပြည့် သုံးပါ (/ideas မှာ copyright လွတ်တာတွေ ရှိပါတယ်)။"),
+    (r"audio is ([\d.]+)s (shorter|longer) than the picture",
+     "အသံက ရုပ်ထက် {0} စက္ကန့် {1}ပါတယ်"),
+    (r"the streams start ([\d.]+)s apart", "အသံနဲ့ ရုပ် စတင်ချိန် {0} စက္ကန့် ကွာနေပါတယ်"),
+    (r"frames are ([\d.]+)ms apart", "frame အကွာအဝေး {0}ms — မမှန်ပါ"),
+    (r"the audio mix came out ([\d.]+)s for a ([\d.]+)s video",
+     "အသံ {0}s / ရုပ် {1}s — အနည်းငယ် ကွာနေပါတယ်"),
+]
+
+def say_my(text):
+    """A warning in the words the person reading it uses."""
+    for pat, my in WARN_MY:
+        m = re.search(pat, text)
+        if m:
+            g = [{"shorter": "တို", "longer": "ရှည်"}.get(x, x) for x in m.groups()]
+            return my.format(*g)
+    return text
 
 def job_dir(dirid):
     """Validated path of a finished job's output dir, or None."""
@@ -1662,7 +1685,7 @@ def on_callback(cq):
         p = PENDING_LANG.pop(parts[1])
         s.update({k: p["opts"][k] for k in ("lang", "voice", "style", "music", "bg", "quality", "audio")})
         save_settings()                      # these become the defaults for the next link
-        edit(chat, mid, f"⚙️ {opts_line(p['opts'])}\n{p['url']}")
+        api("deleteMessage", chat_id=chat, message_id=mid)   # the progress message says all this
         add_job(chat, p["url"], p["opts"])
     elif act == "jno" and len(parts) == 2:
         PENDING_LANG.pop(parts[1], None)
