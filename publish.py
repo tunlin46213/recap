@@ -78,8 +78,22 @@ def _read(d, name, n=None):
     except Exception:
         return ""
 
+SCRIPTS = {"my": r"[\u1000-\u109F]", "km": r"[\u1780-\u17FF]", "en": r"[A-Za-z]"}
+
+def in_lang(text, code):
+    """True when a tag is written in the video's own script.
+
+    Gemini slips English in whatever the prompt says, and a Khmer recap tagged #SurvivalMovie is
+    advertising itself to people who will not understand a word of it. English videos keep theirs,
+    since Latin letters are their script.
+    """
+    if code == "en":
+        return not re.search(r"[^\x00-\x7F]", text)
+    return bool(re.search(SCRIPTS[code], text)) and not re.search(r"[A-Za-z]", text)
+
 def base_tags(code):
-    return ["#Recap", "#MovieRecap"] + LANG_EXTRAS[code]["tags"]
+    """Tags in the video's own language only. English ones reach people who cannot watch it."""
+    return LANG_EXTRAS[code]["tags"]
 
 def assemble(info, code="my"):
     tags = " ".join(list(dict.fromkeys(info.get("hashtags", []) + base_tags(code)))[:8])
@@ -118,7 +132,8 @@ def describe(d, force=False):
         ' "hook": "ONE gripping line (max 90 characters) shown first in search results - a shocking moment or a sharp question",\n'
         ' "summary": "4-6 short ' + lang + ' sentences: who the hero is, what he/she is up against, what is at stake, and the turn that makes '
         'you need to know what happens. DO NOT reveal the ending or who wins; stop on a cliffhanger question.",\n'
-        ' "hashtags": ["5-6 hashtags starting with #, mix ' + lang + ' + English, relevant to this film\'s genre/setting"]}')
+        ' "hashtags": ["5-6 hashtags starting with #, ALL of them in ' + lang + ' - no English words at '
+        'all - relevant to this film\'s genre/setting"]}')
     out = recap.gemini_text(prompt, d, "describe", json_out=True, temperature=0.8)
     info = None
     try:
@@ -135,7 +150,8 @@ def describe(d, force=False):
     info["title"] = str(info.get("title") or title)[:100]
     if isinstance(info.get("hashtags"), str):
         info["hashtags"] = info["hashtags"].split()
-    info["hashtags"] = [("#" + h.lstrip("#")) for h in info.get("hashtags", []) if isinstance(h, str) and h.strip()][:6]
+    info["hashtags"] = [("#" + h.lstrip("#")) for h in info.get("hashtags", [])
+                        if isinstance(h, str) and h.strip() and in_lang(h, code)][:6]
     info["credit"] = "\n\n".join(x for x in (source_credit(d), music_credit(d)) if x)
     info["description"] = assemble(info, code)
     info["tiktok_caption"] = tiktok_caption(info, code)

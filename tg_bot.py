@@ -1259,7 +1259,10 @@ def pub_screen(chat, dirid):
         c = publish.configured(p)
         return {"ready": "✅ ချိတ်ပြီး", "login": "🔑 login လိုနေ", "setup": "⚠️ မချိတ်ရသေး"}[c]
     old = latest_dirid(chat) not in (None, dirid)
+    jlang = publish._read(d, "lang.txt").strip() or "my"
     lines = [f"📤 တင်မယ့် video: {info.get('title', '')}",
+             f"🌐 {dict(OUT_LANGS).get(jlang, jlang)}"
+             + ("" if jlang == s.get("lang") else f"  ⚠️ ဆက်တင်က {dict(OUT_LANGS).get(s.get('lang'), '')}"),
              f"🕒 job {job_stamp(dirid)}" + ("  ⚠️ ဒါက အဟောင်း — အသစ်က " + job_stamp(latest_dirid(chat)) if old else "  (နောက်ဆုံး)"),
              "",
              "📝 Description:", info.get("description", "(မရှိသေး)")[:2600], "",
