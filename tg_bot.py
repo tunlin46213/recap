@@ -304,7 +304,7 @@ def run_job(job):
         cmd += ["--script", os.path.join(JOBS_DIR, job["redo"], "recap_marked.txt")]
     log(f"job start {jid} chat={chat} url={url} opts={o}")
     t0 = time.time()
-    stage, warned = {"k": 0, "name": ""}, False
+    stage, warned, chatter = {"k": 0, "name": ""}, False, []
 
     def text():
         if stage["k"]:
@@ -340,8 +340,10 @@ def run_job(job):
             # arrives while there is still time to stop and pick a longer film.
             if "WARNING:" in line and not warned:
                 warned = True
-                send(chat, "⚠️ " + line.split("WARNING:", 1)[1].strip()[:300],
-                     cancel_kb(job))
+                wid = send(chat, "⚠️ " + line.split("WARNING:", 1)[1].strip()[:300],
+                           cancel_kb(job))
+                if wid:
+                    chatter.append(wid)
         p.wait()
     finally:
         with hb_lock:
@@ -366,6 +368,11 @@ def run_job(job):
     record_timing(src, mins)
     edit(chat, mid, f"✅ ပြီးပါပြီ ({mins:.1f} မိနစ်) — ပို့နေသည်…\n{url}")
     deliver(chat, outdir, dirid, o, mins)
+    # The video is the result; the queue notice, the progress bar and any warnings were only ever
+    # there to say it was coming. Clear them once it has, and leave the chat holding the recap.
+    for m in [mid] + chatter:
+        if m:
+            api("deleteMessage", chat_id=chat, message_id=m)
 
 def log_lines(dirid):
     try:
