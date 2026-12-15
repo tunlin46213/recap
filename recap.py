@@ -1906,10 +1906,14 @@ def detect_bands(video, dur, n=24):
         return 0.0, 0.0
 
     def bar(rows):
-        """How many rows from the start are black in nearly every frame."""
+        """How many rows from the start are black in nearly every frame.
+
+        The row where the bar meets the picture is a blend of the two and is not black, so a
+        few rows past the last black one go as well - otherwise a dark seam survives the crop.
+        """
         for k, ys in enumerate(rows):
             if sum(1 for v in ys if v < 18) < len(ys) * 0.9:
-                return k
+                return k + max(2, int(h * .006)) if k else 0
         return 0
 
     dark_top = bar([[f[y] for f in lum] for y in range(int(h * .35))])
@@ -1979,12 +1983,29 @@ def render(video, narration, total, spans, anchors, cues, out, title="", names=(
     if crop_vf:
         log(f"cropping off top {cover_top:.1f}% / bottom {cover_bottom:.1f}%"
             + (f", subtitles in their own {band}px band" if band else ", subtitles over the picture"))
-    vf_base = ",".join(x for x in [crop_vf,
-                                   f"scale={W}:{ph}:force_original_aspect_ratio=decrease",
-                                   "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-                                   "eq=contrast=1.06:saturation=1.15,unsharp=5:5:0.6:5:5:0",
-                                   f"pad={W}:{H}:(ow-iw)/2:({ph}-ih)/2:black", "setsar=1",
-                                   "format=yuv420p"] if x)
+    look = "eq=contrast=1.06:saturation=1.15,unsharp=5:5:0.6:5:5:0"
+    fit = (f"scale={W}:{ph}:force_original_aspect_ratio=decrease,"
+           f"scale=trunc(iw/2)*2:trunc(ih/2)*2,{look}")
+    # A phone-shaped source fitted to a 16:9 canvas leaves nearly half the width empty. Black
+    # bars there read as a letterboxed rip; the same frame blown up and blurred behind the
+    # picture is what recap channels use, and it costs no picture area.
+    shown = ph * info["w"] / max(info["h"] * (1 - ct - cb), 1) if info["h"] else W
+    if shown < W * 0.97:
+        log(f"filling the {(W - shown) / W * 100:.0f}% of the width beside the picture "
+            f"with a blurred copy instead of black bars")
+        # Blur a thumbnail of the frame rather than the frame: at this radius the result is the
+        # same picture and the filter does a thirty-sixth of the work.
+        bw, bh = W // 6 // 2 * 2, H // 6 // 2 * 2
+        vf_base = (f"{crop_vf + ',' if crop_vf else ''}split[bgv][fgv];"
+                   f"[bgv]scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},"
+                   f"gblur=sigma={max(2, round(H / 180))},scale={W}:{H},"
+                   f"eq=brightness=-0.10:saturation=0.75[bgb];"
+                   f"[fgv]{fit}[fgs];"
+                   f"[bgb][fgs]overlay=(W-w)/2:({ph}-h)/2,setsar=1,format=yuv420p")
+    else:
+        vf_base = ",".join(x for x in [crop_vf, fit,
+                                       f"pad={W}:{H}:(ow-iw)/2:({ph}-ih)/2:black", "setsar=1",
+                                       "format=yuv420p"] if x)
 
     # ---- background level: original music/SFX with speech removed
     use_bg = bg != "none" and has_audio
