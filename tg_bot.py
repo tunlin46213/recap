@@ -106,9 +106,9 @@ HELP = ("🎬 Recap bot\n\n"
         "/aithumb – နောက်ဆုံး recap အတွက် AI thumbnail + title ရွေးရန်\n"
         "/ideas – copyright အန္တရာယ်နည်းတဲ့ ရုပ်ရှင် အကြံပြုရန် (/ideas horror)\n"
         "/trends – ဒီနိုင်ငံမှာ ဘာတွေ ကြည့်နေလဲ + တင်သင့်တဲ့ အချိန်\n"
-        "/bank – style bank (ဘာသာစကားအလိုက် နမူနာ + ထည့်ရန်)\n"
-        "/ytlogin – ကိုယ့် YouTube channel ကို ဖုန်းကနေ ချိတ်ရန်\n"
-        "/status – အကျဉ်းချုပ်")
+        "/status – အခြေအနေ (queue, quota, ရပ်ရန် ခလုတ်တွေ ပါ)\n\n"
+        "မီနူးမှာ မပါပေမယ့် ရိုက်ရင် ရတာတွေ:\n"
+        "/queue /cancel /quota /bank /users /ytlogin /audio")
 
 def log(*a): print(time.strftime("%H:%M:%S"), *a, flush=True)
 
@@ -558,8 +558,25 @@ def menu_screen(chat):
             f"🔊 မူရင်းနောက်ခံအသံ: {'ပိတ်' if s['bg'] == 'none' else 'ဖွင့်'}\n"
             f"📺 Quality: {s['quality']}\n🎧 Audio-only: {'ဖွင့်' if s['audio'] else 'ပိတ်'}\n\n"
             "နှိပ်ပြီး ပြောင်းပါ။ နောက် job တွေကစပြီး သက်ရောက်ပါမယ်။")
-    return text, kb(langs, voices, styles, music, bgrow, qual, audio,
-                    [("📊 Queue", "queue"), ("🔑 Quota", "quota")])
+    extra = [("📚 Style bank", "bank")]
+    if can_publish(chat):
+        extra.append(("🔑 YouTube channel", "ytlogin"))
+    rows = [langs, voices, styles, music, bgrow, qual, audio, extra]
+    if chat in ADMINS:
+        rows.append([("👥 သုံးခွင့်ရှိသူများ", "users"), ("📊 Queue", "queue")])
+    else:
+        rows.append([("📊 Queue", "queue"), ("🔑 Quota", "quota")])
+    return text, kb(*rows)
+
+def status_screen(chat):
+    """One place for everything about work in flight; the menu no longer lists these separately."""
+    s, cur = get_s(chat), STATE["current"]
+    rows = [[("📊 Queue", "queue"), ("🔑 Quota", "quota")], [("⚙️ ဆက်တင်", "menu")]]
+    if cur:
+        rows.insert(0, [("🛑 လုပ်နေတာ ရပ်", f"cancel:{cur['id']}")])
+    return "\n".join([opts_line(s),
+                       f"▶️ လုပ်နေတာ: {cur['url'] if cur else '—'}",
+                       f"🕒 စောင့်နေတာ: {len(STATE['pending'])} ခု"]), kb(*rows)
 
 def queue_screen():
     with STATE_LOCK:
@@ -1584,11 +1601,13 @@ def on_callback(cq):
         if act == "allow":
             g[who] = {"name": PENDING_NAME.get(who, str(who)), "role": "member"}
             save_guests(g)
+            push_commands()
             edit(chat, mid, f"✅ {g[who]['name']} ({who}) ကို သုံးခွင့် ပေးလိုက်ပြီ (member)")
             send(who, "✅ bot ကို သုံးခွင့် ရပါပြီ။ YouTube (သို့) RedNote link ပို့လိုက်ပါ။\n\n" + HELP)
         else:
             g.pop(who, None)
             save_guests(g)
+            push_commands()
             edit(chat, mid, f"🚫 {who} ကို ပိတ်လိုက်ပြီ")
     elif act == "role" and len(parts) == 3 and parts[1].lstrip("-").isdigit() and parts[2] in ROLES:
         if chat not in ADMINS:
@@ -1598,6 +1617,7 @@ def on_callback(cq):
         if who in g:
             g[who]["role"] = parts[2]
             save_guests(g)
+            push_commands()                       # their command list follows their role
             send(who, f"ℹ️ သင့်အဆင့် {parts[2]} ဖြစ်သွားပါပြီ။\n"
                       + ("YouTube/TikTok တင်လို့ ရပါပြီ။" if parts[2] == "publisher"
                          else "YouTube/TikTok တင်ခွင့် မရှိတော့ပါ။"))
@@ -1770,10 +1790,8 @@ def handle(msg):
                    "၃။ address bar ထဲက လိပ်စာတစ်ခုလုံး (127.0.0.1 နဲ့စတာ) ကို copy ပြီး ဒီကို ပို့ပါ\n\n"
                    + r.stdout.strip())
     elif cmd == "/status":
-        cur = STATE["current"]
-        send(chat, "\n".join([opts_line(s), f"▶️ running: {cur['url'] if cur else '—'}",
-                              f"🕒 waiting: {len(STATE['pending'])}"]),
-             kb([("📊 Queue", "queue"), ("⚙️ ဆက်တင်", "menu")]))
+        t, k = status_screen(chat)
+        send(chat, t, k)
     elif chat in PENDING_TITLE and text and not text.startswith("/") and not URL_RE.search(text):
         dirid = PENDING_TITLE.pop(chat)
         title = " | ".join(x.strip() for x in text.replace("\n", "|").split("|") if x.strip())
@@ -1789,11 +1807,25 @@ def handle(msg):
             send(chat, "❌ YouTube (သို့) RedNote link တစ်ခု ပို့ပေးပါ။\n\n" + HELP)
 
 # Telegram clips a command description after one line: keep every one short
-COMMANDS = [("publish", "YouTube/TikTok တင်"), ("aithumb", "AI Thumbnail ထုတ်"),
-            ("menu", "ဆက်တင် ပြောင်း"), ("queue", "Queue ကြည့်/ဖျက်"),
-            ("cancel", "Job ရပ်"), ("quota", "Quota အခြေအနေ"),
-            ("ideas", "Copyright လွတ်တဲ့ ရုပ်ရှင် ရှာ"), ("trends", "ဘာတွေ ရေပန်းစားနေလဲ"), ("bank", "Style bank အခြေအနေ"), ("users", "သုံးခွင့်ရှိသူများ"), ("ytlogin", "YouTube channel ချိတ်"),
-            ("status", "အကျဉ်းချုပ်"), ("help", "အကူအညီ")]
+# Telegram's command list is flat and has no sections, so the only way to keep it readable is to
+# keep it short. Everything taken out still works when typed, and each one also sits on a button
+# of the screen it belongs to. What a person sees depends on what they are allowed to do.
+LABELS = {"ideas": "ရုပ်ရှင် ရှာ (copyright လွတ်)", "trends": "ဘာတွေ ရေပန်းစားနေလဲ",
+          "publish": "YouTube/TikTok တင်", "aithumb": "AI Thumbnail ထုတ်",
+          "status": "အခြေအနေ · queue · quota", "menu": "ဆက်တင်", "help": "အကူအညီ"}
+MENUS = {"admin":     ["ideas", "trends", "publish", "aithumb", "status", "menu", "help"],
+         "publisher": ["ideas", "publish", "status", "menu", "help"],
+         "member":    ["ideas", "status", "menu", "help"]}
+COMMANDS = [(c, LABELS[c]) for c in MENUS["member"]]
+
+def push_commands():
+    """Give every known chat the menu for its role, and anyone else the member one."""
+    def payload(role):
+        return [{"command": c, "description": LABELS[c]} for c in MENUS[role]]
+    api("setMyCommands", commands=payload("member"))
+    for chat in list(ADMINS) + list(guests()):
+        api("setMyCommands", commands=payload(role_of(chat) or "member"),
+            scope={"type": "chat", "chat_id": chat})
 
 def main():
     me = api("getMe")
@@ -1809,7 +1841,7 @@ def main():
         else:
             sys.exit(f"This bot has a webhook set ({hook[:60]}…), probably the n8n workflow.\n"
                      "Deactivate that workflow, or rerun with --takeover.")
-    api("setMyCommands", commands=[{"command": c, "description": d} for c, d in COMMANDS])
+    push_commands()
     os.makedirs(JOBS_DIR, exist_ok=True)
     prune_jobs()
     threading.Thread(target=prune_loop, daemon=True).start()
