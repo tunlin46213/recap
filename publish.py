@@ -293,13 +293,16 @@ def whoami():
 def _clean(s, n):
     return re.sub(r"[<>]", "", s).strip()[:n]
 
-def upload_youtube(d, privacy):
+def upload_youtube(d, privacy, publish_at=""):
     import requests
     info, vid = load_info(d), video_file(d)
     if not vid:
         fail("no video file in job dir")
     first_note = ""
-    if privacy == "public" and not (_json(os.path.join(d, "published.json")) or {}).get("youtube"):
+    if publish_at:
+        # YouTube only honours publishAt on a video that is private until then
+        privacy, first_note = "private", f"{publish_at} မှာ အလိုလို public ဖြစ်ပါမယ်"
+    elif privacy == "public" and not (_json(os.path.join(d, "published.json")) or {}).get("youtube"):
         privacy, first_note = "unlisted", "ပထမဆုံးတင်ရင် Unlisted အရင်ပဲ — copyright စစ်ပြီးမှ Public ပြောင်းပါ"
     tok = _yt_access()
     size = os.path.getsize(vid)
@@ -307,7 +310,8 @@ def upload_youtube(d, privacy):
     tags = [h.lstrip("#") for h in info.get("hashtags", []) + base_tags(code)]
     meta = {"snippet": {"title": _clean(info["title"], 100), "description": _clean(info["description"], 4900),
                         "tags": tags[:15], "categoryId": "24", "defaultLanguage": code, "defaultAudioLanguage": code},
-            "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False, "embeddable": True}}
+            "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False, "embeddable": True,
+                       **({"publishAt": publish_at} if publish_at else {})}}
     h = {"Authorization": f"Bearer {tok}", "X-Upload-Content-Type": "video/mp4", "X-Upload-Content-Length": str(size)}
     r = requests.post("https://www.googleapis.com/upload/youtube/v3/videos",
                       params={"uploadType": "resumable", "part": "snippet,status"}, headers=h, json=meta, timeout=60)
@@ -590,6 +594,7 @@ def main():
     ap.add_argument("--privacy", choices=["private", "unlisted", "public"], default="private")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--expires", type=int, default=1800, help="device poll: seconds the code stays valid")
+    ap.add_argument("--publish-at", default="", help="upload: RFC3339 UTC time to go public, e.g. 2026-12-16T12:00:00Z")
     args = ap.parse_args()
     if args.cmd == "status":
         for p in PLATFORMS:
@@ -626,7 +631,8 @@ def main():
     else:
         if args.a not in PLATFORMS or not args.b or not os.path.isdir(args.b):
             fail("usage: publish.py upload youtube|tiktok JOBDIR --privacy ...")
-        res = (upload_youtube if args.a == "youtube" else upload_tiktok)(args.b, args.privacy)
+        res = (upload_youtube(args.b, args.privacy, args.publish_at) if args.a == "youtube"
+               else upload_tiktok(args.b, args.privacy))
         record(args.b, args.a, res)
         say(f"URL {res['url']}")
         say(f"PRIVACY {res['privacy']}")

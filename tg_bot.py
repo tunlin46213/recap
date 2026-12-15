@@ -105,6 +105,7 @@ HELP = ("🎬 Recap bot\n\n"
         "/publish – နောက်ဆုံး recap ကို YouTube/TikTok တင်ရန် (description အလိုအလျောက်)\n"
         "/aithumb – နောက်ဆုံး recap အတွက် AI thumbnail + title ရွေးရန်\n"
         "/ideas – copyright အန္တရာယ်နည်းတဲ့ ရုပ်ရှင် အကြံပြုရန် (/ideas horror)\n"
+        "/trends – ဒီနိုင်ငံမှာ ဘာတွေ ကြည့်နေလဲ + တင်သင့်တဲ့ အချိန်\n"
         "/bank – style bank (ဘာသာစကားအလိုက် နမူနာ + ထည့်ရန်)\n"
         "/ytlogin – ကိုယ့် YouTube channel ကို ဖုန်းကနေ ချိတ်ရန်\n"
         "/status – အကျဉ်းချုပ်")
@@ -668,6 +669,37 @@ PENDING_YTCODE = set()        # chats that were sent a Google consent link and o
 YT_POLLS = {}                 # chat -> message id of the device-login screen being waited on
 IDEAS = {}                    # chat -> the candidates its last /ideas offered
 
+def do_trends(chat, lang):
+    lang = lang if lang in dict(OUT_LANGS) else "my"
+    mid = send(chat, "📊 ရေပန်းစားမှု စစ်နေပါတယ်…")
+    try:
+        r = subprocess.run([PY, os.path.join(HERE, "trends.py"), "--lang", lang],
+                           capture_output=True, text=True, env=yt_env(chat), timeout=180)
+        d = json.loads(r.stdout.strip().splitlines()[-1])
+    except Exception as e:
+        edit(chat, mid, f"❌ မရပါ: {e}")
+        return
+    L = [f"📊 {d['market']} ({d['geo']}) — {dict(OUT_LANGS)[lang]}", ""]
+    if d["watching"]:
+        L.append("📺 အခု အကြည့်အများဆုံး ရုပ်ရှင်/ဇာတ်လမ်း:")
+        L += [f"   {w['views']:>10,}  {w['channel'][:18]} — {w['title'][:44]}" for w in d["watching"]]
+    else:
+        L.append("📺 ဒီနိုင်ငံအတွက် YouTube chart မရှိပါ")
+    if d["searching"]:
+        L += ["", "🔎 Google မှာ ရှာနေကြတာ:"]
+        L += [f"   {s['term'][:30]}  ({s['traffic']})" for s in d["searching"][:5]]
+    if d["measured"]:
+        L += ["", f"⏰ chart ပေါ်ရောက်တဲ့ video {d['sampled']} ခု တင်တဲ့ နာရီ (ဒေသအချိန်):"]
+        top = d["hours"][:6]
+        mx = max((h["n"] for h in top), default=1)
+        L += [f"   {h['hour']:02d}:00  {'█' * max(1, round(h['n'] * 12 / mx))}  {h['n']}" for h in top]
+        if d["weekdays"]:
+            L.append("   📅 " + ", ".join(f"{w['day']} {w['n']}" for w in d["weekdays"][:4]))
+    else:
+        L += ["", "⏰ တိုင်းလို့ရတဲ့ chart မရှိလို့ ညနေပိုင်းကိုပဲ အကြံပြုပါတယ်"]
+    send_long(chat, "\n".join(L))
+    api("deleteMessage", chat_id=chat, message_id=mid)
+
 def do_ideas(chat, q):
     mid = send(chat, f"🔎 '{q}' အတွက် ရှာနေပါတယ်…")
     try:
@@ -1136,6 +1168,60 @@ def job_stamp(dirid):
     except Exception:
         return dirid
 
+BEST_CACHE = {}        # lang -> (when it was read, hours, measured, sampled, utc offset)
+
+def best_slots(lang):
+    """Local hours the region's winning film videos get posted in. Cached for the day."""
+    hit = BEST_CACHE.get(lang)
+    if hit and time.time() - hit[0] < 12 * 3600:
+        return hit[1:]
+    try:
+        r = subprocess.run([PY, os.path.join(HERE, "trends.py"), "--lang", lang, "--best"],
+                           capture_output=True, text=True, env=yt_env(sorted(ADMINS)[0] if ADMINS else 0),
+                           timeout=120)
+        j = json.loads(r.stdout.strip().splitlines()[-1])
+        got = (j["hours"], j["measured"], j["sampled"], j["utc"])
+    except Exception as e:
+        # A wrong offset here would schedule the video hours off, so take it from the table
+        log(f"best slots failed: {e}")
+        import trends
+        got = (trends.DEFAULT_HOURS, False, 0, (trends.MARKETS.get(lang) or trends.MARKETS["en"])["utc"])
+    BEST_CACHE[lang] = (time.time(), *got)
+    return got
+
+def next_slot(hour, utc):
+    """The next time it is `hour` o'clock for the audience, as (epoch, local datetime).
+
+    Epoch, not RFC3339: callback data is split on colons and a timestamp is full of them.
+    """
+    import datetime
+    tz = datetime.timezone(datetime.timedelta(hours=utc))
+    now = datetime.datetime.now(tz)
+    t = now.replace(hour=int(hour), minute=0, second=0, microsecond=0)
+    if t <= now + datetime.timedelta(minutes=20):      # YouTube wants it comfortably ahead
+        t += datetime.timedelta(days=1)
+    return int(t.timestamp()), t
+
+def iso_utc(epoch):
+    import datetime
+    return datetime.datetime.fromtimestamp(int(epoch), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+def sched_screen(chat, dirid):
+    lang = publish._read(job_dir(dirid), "lang.txt").strip() or "my"
+    hours, measured, n, utc = best_slots(lang)
+    head = (f"⏰ ဘယ်အချိန် တင်မလဲ — {dict(OUT_LANGS).get(lang, lang)} ပရိသတ် အချိန် (UTC{utc:+g})\n\n"
+            + (f"📊 {n} ခုကို တိုင်းထားတာ: ဒီနိုင်ငံရဲ့ ရုပ်ရှင် chart ပေါ် ရောက်တဲ့ video တွေက "
+               f"ဒီနာရီတွေမှာ အများဆုံး တင်ကြတယ်။\n" if measured else
+               "⚠️ ဒီနိုင်ငံအတွက် YouTube chart မရှိလို့ ညနေပိုင်း ပုံမှန်အချိန်ကိုပဲ အကြံပြုထားပါတယ်။\n")
+            + "\n(YouTube က ပရိသတ် online ရှိတဲ့ အချိန်ကို API ကနေ မပေးပါ — ဒါက တင်တဲ့အချိန် တိုင်းတာပါ။)")
+    rows = []
+    for h in hours[:4]:
+        ep, t = next_slot(h, utc)
+        rows.append([(f"🕐 {h:02d}:00 — {t.strftime('%a %d %b')} ({dict(OUT_LANGS).get(lang, lang)} အချိန်)",
+                      f"pubat:{dirid}:{ep}")])
+    rows.append([("↩️ ချက်ချင်း တင်မယ်", f"pub:{dirid}")])
+    return head, kb(*rows)
+
 def pub_screen(chat, dirid):
     s, d = get_s(chat), job_dir(dirid)
     info = publish._json(os.path.join(d, "publish.json")) or {}
@@ -1161,6 +1247,7 @@ def pub_screen(chat, dirid):
             [("✏️ Description ပြင်", f"pubd:{dirid}"), ("🆕 Description အသစ်", f"pubn:{dirid}")],
             [up("▶️", "YouTube", "youtube")], [up("🎵", "TikTok", "tiktok")],
             [("🚀 နှစ်ခုလုံး တင်", f"pubgo:{dirid}")]]
+    rows.append([("⏰ အချိန်ချိန်း တင်", f"pubsched:{dirid}")])
     if done.get("youtube"):
         rows.append([("🔍 Copyright စစ် (YouTube)", f"pubchk:{dirid}"), ("🌐 Public ပြောင်း", f"pubpub:{dirid}")])
     if setup:
@@ -1185,7 +1272,11 @@ def do_publish(chat, dirid, picked):
         for plat in plats:
             name = publish.PLATFORMS[plat]
             mid = send(chat, f"📤 {name} ကို တင်နေသည်… 0%")
-            p = subprocess.Popen([PY, "-u", os.path.join(HERE, "publish.py"), "upload", plat, d, "--privacy", s["pub_priv"]],
+            at = s.pop("pub_at", "") if plat == "youtube" else ""
+            if at:
+                save_settings()
+            p = subprocess.Popen([PY, "-u", os.path.join(HERE, "publish.py"), "upload", plat, d,
+                                  "--privacy", s["pub_priv"]] + (["--publish-at", at] if at else []),
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                  env=yt_env(chat))
             err, last, notes, url, priv = [], -10, [], "", ""
@@ -1415,6 +1506,26 @@ def on_callback(cq):
             t, k = pub_screen(chat, dirid)
             retire_pub_screen(chat, keep=send(chat, t, k))
         threading.Thread(target=_open, daemon=True).start()
+    elif act == "pubsched" and len(parts) == 2 and job_dir(parts[1]):
+        t, k = sched_screen(chat, parts[1])
+        edit(chat, mid, t, k)
+    elif act == "pubat" and len(parts) == 3 and job_dir(parts[1]) and parts[2].isdigit():
+        import datetime
+        lang = publish._read(job_dir(parts[1]), "lang.txt").strip() or "my"
+        utc = best_slots(lang)[3]
+        local = datetime.datetime.fromtimestamp(int(parts[2]),
+                                                datetime.timezone(datetime.timedelta(hours=utc)))
+        s["pub_at"] = iso_utc(parts[2])
+        save_settings()
+        edit(chat, mid, f"⏰ {local.strftime('%a %d %b %H:%M')} (ပရိသတ်အချိန်) မှာ public ဖြစ်အောင် "
+                        f"ချိန်းထားပါပြီ။\nအခု YouTube ကို တင်လိုက်ပါ — အဲဒီအချိန်ရောက်မှ အလိုလို ပေါ်လာပါမယ်။",
+             kb([("▶️ YouTube ကို တင်", f"pub1:{parts[1]}:youtube")],
+                [("✖️ ချိန်းတာ ဖျက်", f"pubnoat:{parts[1]}")]))
+    elif act == "pubnoat" and len(parts) == 2 and job_dir(parts[1]):
+        s["pub_at"] = ""
+        save_settings()
+        t, k = pub_screen(chat, parts[1])
+        edit(chat, mid, t, k)
     elif act == "pubp" and len(parts) == 3 and job_dir(parts[1]) and parts[2] in dict(PRIVS):
         s["pub_priv"] = parts[2]
         save_settings()
@@ -1617,6 +1728,9 @@ def handle(msg):
             send(chat, f"🚫 {arg} ကို ပိတ်လိုက်ပြီ")
         t, k = users_screen()
         send(chat, t, k)
+    elif cmd == "/trends":
+        lang = (text.split()[1] if len(text.split()) > 1 else get_s(chat)["lang"])
+        threading.Thread(target=do_trends, args=(chat, lang), daemon=True).start()
     elif cmd == "/ideas":
         q = text.split(" ", 1)[1].strip() if " " in text else "full movie"
         threading.Thread(target=do_ideas, args=(chat, q), daemon=True).start()
@@ -1665,7 +1779,7 @@ def handle(msg):
 COMMANDS = [("publish", "YouTube/TikTok တင်"), ("aithumb", "AI Thumbnail ထုတ်"),
             ("menu", "ဆက်တင် ပြောင်း"), ("queue", "Queue ကြည့်/ဖျက်"),
             ("cancel", "Job ရပ်"), ("quota", "Quota အခြေအနေ"),
-            ("ideas", "Copyright လွတ်တဲ့ ရုပ်ရှင် ရှာ"), ("bank", "Style bank အခြေအနေ"), ("users", "သုံးခွင့်ရှိသူများ"), ("ytlogin", "YouTube channel ချိတ်"),
+            ("ideas", "Copyright လွတ်တဲ့ ရုပ်ရှင် ရှာ"), ("trends", "ဘာတွေ ရေပန်းစားနေလဲ"), ("bank", "Style bank အခြေအနေ"), ("users", "သုံးခွင့်ရှိသူများ"), ("ytlogin", "YouTube channel ချိတ်"),
             ("status", "အကျဉ်းချုပ်"), ("help", "အကူအညီ")]
 
 def main():
