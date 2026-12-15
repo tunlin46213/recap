@@ -1273,7 +1273,13 @@ def pub_screen(chat, dirid):
     done = publish._json(os.path.join(d, "published.json")) or {}
     def state(p):
         c = publish.configured(p)
-        return {"ready": "✅ ချိတ်ပြီး", "login": "🔑 login လိုနေ", "setup": "⚠️ မချိတ်ရသေး"}[c]
+        txt = {"ready": "✅ ချိတ်ပြီး", "login": "🔑 login လိုနေ", "setup": "⚠️ မချိတ်ရသေး"}[c]
+        if p == "youtube" and c == "ready":
+            # Testing-mode tokens die at seven days; say so on the sixth rather than on failure
+            age = publish.token_age_days()
+            if age is not None and age > 6:
+                txt += f" ⚠️ {age:.0f} ရက်ရှိပြီ — သက်တမ်းကုန်ခါနီး၊ /ytlogin ပြန်နှိပ်ပါ"
+        return txt
     old = latest_dirid(chat) not in (None, dirid)
     jlang = publish._read(d, "lang.txt").strip() or "my"
     lines = [f"📤 တင်မယ့် video: {info.get('title', '')}",
@@ -1389,7 +1395,10 @@ def do_publish(chat, dirid, picked):
                      ("\n\n⏳ YouTube က copyright စစ်တာ မိနစ်အနည်းငယ်ကြာတယ် — ခဏနေရင် /publish မှာ '🔍 Copyright စစ်' နှိပ်ပါ။ Studio ထဲမှာလည်း ကြည့်ပါ။" if plat == "youtube" else ""))
             else:
                 msg = next((l for l in reversed(err) if l.strip()), "unknown error").strip()
-                edit(chat, mid, f"❌ {name} တင်မရပါ\n{msg[:500]}", kb([("🔁 ပြန်စမ်း", f"pubgo:{dirid}")]))
+                gone = "EXPIRED" in msg
+                edit(chat, mid, f"❌ {name} တင်မရပါ\n{msg.replace('ERROR: EXPIRED ', '').replace('ERROR: ', '')[:500]}",
+                     kb([("🔑 YouTube ပြန်ချိတ်", "ytlogin")] if gone
+                        else [("🔁 ပြန်စမ်း", f"pubgo:{dirid}")]))
     finally:
         PUB_BUSY.release()
 

@@ -302,12 +302,24 @@ def _yt_access():
     import requests
     c, t = _token_client(), _json(YT_TOKEN)
     if not t:
-        fail("YouTube not logged in - run: .venv/bin/python publish.py auth youtube")
+        fail("EXPIRED YouTube ကို မချိတ်ရသေးပါ — /ytlogin နှိပ်ပါ")
     r = requests.post(c["token_uri"], data={"client_id": c["client_id"], "client_secret": c["client_secret"],
                                             "refresh_token": t["refresh_token"], "grant_type": "refresh_token"}, timeout=30)
     if r.status_code != 200:
-        fail(f"YouTube token refresh failed: {r.text[:300]} (run publish.py auth youtube again)")
+        # While the consent screen is in Testing, Google expires every refresh token after seven
+        # days; it comes back as invalid_grant and there is nothing to do but sign in again.
+        if "invalid_grant" in r.text:
+            fail("EXPIRED YouTube ချိတ်ဆက်မှု သက်တမ်းကုန်သွားပါပြီ (Testing အဆင့်မှာ ၇ ရက်) — "
+                 "/ytlogin ပြန်နှိပ်ပြီး ချိတ်ပါ")
+        fail(f"YouTube token refresh failed: {r.text[:300]}")
     return r.json()["access_token"]
+
+def token_age_days():
+    """How long ago the stored token was written, or None when there is none."""
+    try:
+        return (time.time() - os.path.getmtime(YT_TOKEN)) / 86400
+    except OSError:
+        return None
 
 def whoami():
     """The channel the stored token posts to, so a confirmation can name it."""
