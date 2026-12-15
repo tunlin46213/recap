@@ -9,7 +9,8 @@
 
 No `import recap` here (recap.py runs as __main__): the caller passes its own module as `rec`.
 """
-import difflib, json, math, os, random, re, urllib.error, urllib.request
+import difflib, json, math, os, random, re, threading, urllib.error, urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 BANK = os.path.join(ROOT, "style_bank", "bank.jsonl")
@@ -228,6 +229,8 @@ def join_units(units):
     return " ".join((f"{m} " if m else "") + s for m, s in units)
 
 BATCH = 8
+FM_PARALLEL = 3            # what the FreeModel account allows at once
+_COUNT = threading.Lock()
 
 def polish(parts, paras, story, workdir, rec, style=""):
     """parts: list[str] (one per story paragraph, '{m:ss} sentence။ ...') -> polished list, same length."""
@@ -240,8 +243,11 @@ def polish(parts, paras, story, workdir, rec, style=""):
     lint_bad = {k: lint([s for _, s in units[k]]) for k in range(len(units))}
     n_lint = sum(len(v) for v in lint_bad.values())
     rec.log(f"humanize: {n_sent} sentences, rule lint flags {n_lint}")
-    fixed = 0
-    for b0 in range(0, len(units), BATCH):
+    # One batch at a time was the whole reason a script took hours: the account allows three
+    # concurrent requests and the loop asked for one. Batches touch disjoint parts, so they can run
+    # together; only the counters are shared.
+    fixed = [0]
+    def _batch(b0):
         ids = list(range(b0, min(b0 + BATCH, len(units))))
         # (a) back-translation check by a second model
         blocks = []
@@ -268,7 +274,7 @@ def polish(parts, paras, story, workdir, rec, style=""):
             for j, rs in lint_bad[k].items():
                 issues.setdefault((k, j), ("rephrase", "; ".join(rs)))
         if not issues:
-            continue
+            return
         # (b) rewrite the flagged sentences with the best writer available
         todo = sorted(issues)
         items = []
@@ -296,7 +302,7 @@ def polish(parts, paras, story, workdir, rec, style=""):
                 got = gemini_json(wr, keys, WRITE_MODELS, 0.5)
             except Exception as e:
                 rec.log(f"humanize: rewrite skipped for parts {ids[0] + 1}-{ids[-1] + 1} ({e})")
-                continue
+                return
         cand = {}
         for f in got.get("fixes", []):
             try:
@@ -310,7 +316,7 @@ def polish(parts, paras, story, workdir, rec, style=""):
             except Exception:
                 continue
         if not cand:
-            continue
+            return
         # (c) a different model verifies that every rewrite keeps the meaning; anything doubtful is reverted
         vitems = [f"id {n} | MODE {issues[todo[n]][0]}\n  English: {paras[todo[n][0]][2][:500]}\n  OLD: {units[todo[n][0]][todo[n][1]][1]}\n  NEW: {c}"
                   for n, c in cand.items()]
@@ -330,9 +336,14 @@ def polish(parts, paras, story, workdir, rec, style=""):
             if n in ok:
                 k, j = todo[n]
                 units[k][j] = (units[k][j][0], c)
-                fixed += 1
-                WRITERS[who] += 1
+                with _COUNT:
+                    fixed[0] += 1
+                    WRITERS[who] += 1
         rec.log(f"humanize: parts {ids[0] + 1}-{ids[-1] + 1}: {len(todo)} flagged, {len(cand)} rewritten, {len(ok & set(cand))} verified")
+
+    with ThreadPoolExecutor(max_workers=FM_PARALLEL) as ex:
+        list(ex.map(_batch, range(0, len(units), BATCH)))
+    fixed = fixed[0]
     after = sum(len(lint([s for _, s in u])) for u in units)
     rec.log(f"humanize: {fixed} sentences rewritten (Claude {WRITERS['Claude']}, Gemini {WRITERS['Gemini']}); lint flags {n_lint} -> {after}")
     return [join_units(u) for u in units]
@@ -620,7 +631,8 @@ def audit_pass(parts, paras, story, transcript, workdir, rec, names=None, style=
     gl = "\n".join(f"- {k} = {v}" for k, v in (names or {}).items()) or "- (none)"
     # ---- (1) grounding audit ----
     flagged = {}
-    for b0 in range(0, len(units), BATCH):
+    # Each batch only ever writes its own parts into `flagged`, so they can be checked at once.
+    def _audit(b0):
         ids = list(range(b0, min(b0 + BATCH, len(units))))
         blocks = [f"### PART {k + 1}\nSOURCE:\n{_source(k, paras, transcript)}\n" + LANG_NAME + " narration (numbered):\n" +
                   "\n".join(f"{j}: {s}" for j, (_, s) in enumerate(units[k])) for k in ids]
@@ -638,6 +650,9 @@ def audit_pass(parts, paras, story, transcript, workdir, rec, names=None, style=
                     flagged[(k, j)] = [str(x) for x in it["unsupported"]][:4]
         except Exception as e:
             rec.log(f"audit: grounding check skipped for parts {ids[0] + 1}-{ids[-1] + 1} ({e})")
+
+    with ThreadPoolExecutor(max_workers=FM_PARALLEL) as ex:
+        list(ex.map(_audit, range(0, len(units), BATCH)))
     n_all = sum(len(u) for u in units)
     rec.log(f"audit: {len(flagged)} of {n_all} sentences state details the source does not contain")
     fixed_g = 0
